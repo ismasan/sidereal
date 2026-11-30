@@ -138,6 +138,31 @@ RSpec.describe Sidereal::Exceptions do
     end
   end
 
+  describe '.build_notification' do
+    def notification_for(exception)
+      received = nil
+      exceptions.on_failure { |r| received = r }
+      exceptions.report_failure(exception:, message: cmd, retry_count: 1)
+      described_class.build_notification(received)
+    end
+
+    it 'carries a binary error message beyond ASCII as UTF-8, which the toast renders' do
+      # As the sqlite3 gem raises once the failing SQL holds a "×".
+      err = RuntimeError.new('no column b: INSERT INTO t VALUES (\'75 × 75\')'.b)
+      err.set_backtrace(['café.rb:1'.b])
+
+      payload = notification_for(err).payload
+      expect(payload.error_message).to eq('no column b: INSERT INTO t VALUES (\'75 × 75\')')
+      expect(payload.error_message.encoding).to eq(Encoding::UTF_8)
+      expect(payload.backtrace).to eq(['café.rb:1'])
+      expect(Sidereal::Components::SystemNotifyFailure.new(notification_for(err)).call).to include('75 × 75')
+    end
+
+    it 'replaces bytes that are not UTF-8' do
+      expect(notification_for(RuntimeError.new("bad \xFF byte".b)).payload.error_message).to eq('bad ? byte')
+    end
+  end
+
   describe '#lock!' do
     it 'is idempotent and reports state via #locked?' do
       expect(exceptions.locked?).to be(false)

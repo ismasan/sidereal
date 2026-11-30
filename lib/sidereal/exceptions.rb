@@ -82,8 +82,8 @@ module Sidereal
         command_payload: report.message.payload&.to_h || {},
         retry_count: report.retry_count,
         error_class: report.exception.class.name,
-        error_message: report.exception.message,
-        backtrace: report.exception.backtrace || []
+        error_message: utf8(report.exception.message),
+        backtrace: (report.exception.backtrace || []).map { utf8(it) }
       }
       if report.retry?
         Sidereal::System::NotifyRetry.new(
@@ -91,6 +91,22 @@ module Sidereal
         )
       else
         Sidereal::System::NotifyFailure.new(payload: payload)
+      end
+    end
+
+    # +text+ as valid UTF-8, for the toast to render and the codecs to
+    # encode. Some libraries raise with binary messages: the sqlite3 gem's
+    # carry the failing SQL as BINARY once it holds anything beyond ASCII.
+    # Bytes that aren't UTF-8 become "?".
+    #
+    # @param text [#to_s]
+    # @return [String]
+    def self.utf8(text)
+      text = text.to_s
+      if text.encoding == Encoding::UTF_8 || text.encoding == Encoding::BINARY
+        text.dup.force_encoding(Encoding::UTF_8).scrub('?')
+      else
+        text.encode(Encoding::UTF_8, invalid: :replace, undef: :replace, replace: '?')
       end
     end
 
