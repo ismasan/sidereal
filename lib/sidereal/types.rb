@@ -85,5 +85,11 @@ module Sidereal
     # recurses into the struct, and the Tempfile is the only field it can't decode.
     Plumb::Codec::Forms.noop(::Tempfile)
     Plumb::Codec::JSON.encoder(UploadedFileJSONEncoder)
+
+    # A payload's JSON Schema describes the upload's file as binary content, the
+    # way OpenAPI describes a file.
+    Plumb::JSONSchemaVisitor.on(::Tempfile) do |_node, props|
+      props.merge('type' => 'string', 'format' => 'binary')
+    end
   end
 end

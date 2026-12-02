@@ -38,6 +38,14 @@ RSpec.describe Sidereal::Types::UploadedFile do
     UploadedFileReport.new(payload: { title: 'Q3', report: described_class.new(rack_upload) })
   end
 
+  describe 'JSON Schema' do
+    it "describes the file as binary content" do
+      schema = UploadedFileReport::Payload.to_json_schema
+
+      expect(schema.dig('properties', 'report', 'properties', 'tempfile')).to eq('type' => 'string', 'format' => 'binary')
+    end
+  end
+
   describe 'from a form' do
     let(:test_app) { Class.new(Sidereal::App) { handle UploadedFileReport } }
 
