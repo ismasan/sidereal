@@ -9,8 +9,8 @@ module Sidereal
     # inputs and, by default, posts via Datastar's +@post('/commands')+ so the
     # submission is an AJAX request and the response streams back over SSE.
     #
-    # Field helpers ({#text_field}, {#number_field}, {#check_box}) wrap each
-    # input in a +.command-field+ div alongside an empty error +<span>+, so the
+    # Field helpers ({#text_field}, {#select_field}, {#check_box} and the rest)
+    # wrap each input in a +.command-field+ div alongside an empty error +<span>+, so the
     # server can stream Plumb validation errors back to the exact field (see
     # +Sidereal::App#reject+).
     #
@@ -253,6 +253,36 @@ module Sidereal
         end
       end
 
+      # A +<select>+ bound to +command[payload][name]+, wrapped for error
+      # streaming.
+      #
+      # Each option is either a bare value, used as both its label and its
+      # value, or a +[label, value]+ pair, so a Hash works too. Values are sent
+      # as +#to_s+, and the option whose value matches the command's encoded
+      # value is selected. For an optional attribute, add a blank option such
+      # as +['Pick one', '']+.
+      #
+      # @param name [Symbol, String] the payload attribute name
+      # @param options [Enumerable<Object, Array(Object, Object)>] the choices
+      # @param args [Hash] extra attributes merged onto the +<select>+
+      # @return [void]
+      # @example
+      #   f.select_field :size, [['Small', 's'], ['Large', 'l']]
+      #   f.select_field :seats, [1, 2, 3]
+      def select_field(name, options, args = {})
+        current = form_value(name)
+
+        with_errors(name) do |id|
+          select(**args.merge(id:, name: "command[payload][#{name}]")) do
+            options.each do |opt|
+              label, value = opt.is_a?(Array) ? opt : [opt, opt]
+              value = value.to_s
+              option(value:, selected: value == current) { label.to_s }
+            end
+          end
+        end
+      end
+
       # A checkbox bound to +command[payload][name]+, wrapped for error
       # streaming.
       #
@@ -273,6 +303,18 @@ module Sidereal
           )
         end
       end
+
+      # The id of the input a field helper renders for +name+, for a
+      # +<label for>+ or an +aria-describedby+. Field helpers ignore an +:id+
+      # you pass them, because the server streams validation errors back to
+      # ids derived from this one.
+      #
+      # @param name [Symbol, String] the payload attribute name
+      # @return [String]
+      # @example
+      #   label(for: f.field_id(:title)) { 'Title' }
+      #   f.text_field :title
+      def field_id(name) = @cid.sub(name).to_s
 
       # The command being rendered, holding its Ruby values — a Boolean is
       # +true+, a Date a Date. Only what an +<input>+ literally carries is ever a

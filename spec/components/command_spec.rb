@@ -267,5 +267,39 @@ RSpec.describe Sidereal::Components::Command do
         expect(unchecked[/<input[^>]*type="checkbox"[^>]*>/]).not_to include('checked')
       end
     end
+
+    describe 'select_field' do
+      it 'renders bare values and [label, value] pairs, inside the error wrapper' do
+        html = render_course(CommandSpecBookCourse) do |f|
+          f.select_field :course_name, ['Ruby 101', ['Rails', 'rails']], class: 'pick'
+        end
+
+        expect(html).to include('id="command_spec_book_course-cmd-course_name-wrapper"')
+        expect(html).to include('<select class="pick" id="command_spec_book_course-cmd-course_name" name="command[payload][course_name]">')
+        expect(html).to include('<option value="Ruby 101">Ruby 101</option>')
+        expect(html).to include('<option value="rails">Rails</option>')
+        expect(html).to include('id="command_spec_book_course-cmd-course_name-errors"')
+      end
+
+      it "selects the option matching the command's encoded value" do
+        html = render_course(command) { |f| f.select_field :seats, { 'Ten' => 10, 'Thirty' => 30 } }
+
+        expect(html).to include('<option value="30" selected>Thirty</option>')
+        expect(html).to include('<option value="10">Ten</option>')
+      end
+    end
+  end
+
+  describe '#field_id' do
+    it 'is the id the field helper renders, for a label to point at' do
+      html = render(CommandSpecAddItem, key: 7) do |f|
+        f.label(for: f.field_id(:title)) { 'Title' }
+        f.text_field :title, id: 'ignored'
+      end
+
+      expect(html).to include('<label for="command_spec_add_item-7-title">')
+      expect(html).to include('id="command_spec_add_item-7-title"')
+      expect(html).not_to include('ignored')
+    end
   end
 end

@@ -883,7 +883,16 @@ def view_template
 end
 ```
 
-Field helpers: `text_field`, `text_area`, `number_field`, `date_field`, `check_box`, and `payload_fields` for values the user doesn't edit. Pass a **message instance** instead of a class to prefill the form. Values are converted to and from the payload's declared types on the way in and out — see [Serialization](#serialization).
+Field helpers: `text_field`, `text_area`, `number_field`, `date_field`, `select_field`, `check_box`, and `payload_fields` for values the user doesn't edit. `select_field` takes its options as bare values or `[label, value]` pairs (a Hash works too), and selects the one matching the command's value. Pass a **message instance** instead of a class to prefill the form. Values are converted to and from the payload's declared types on the way in and out — see [Serialization](#serialization).
+
+Field helpers set each input's `id` themselves, and ignore one you pass, because validation errors stream back to ids derived from it. Use `f.field_id` to point a label at a field:
+
+```ruby
+command BookCourse do |f|
+  label(for: f.field_id(:seats)) { 'Seats' }
+  f.select_field :seats, [['Ten', 10], ['Thirty', 30]]
+end
+```
 
 #### Forms for a state machine
 
