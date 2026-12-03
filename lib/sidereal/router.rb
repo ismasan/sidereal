@@ -84,6 +84,7 @@ module Sidereal
     PATCH = 'PATCH'
     PUT = 'PUT'
     HEAD = 'HEAD'
+    OPTIONS = 'OPTIONS'
 
     # Split a path into segments, stripping leading/trailing slashes.
     #
@@ -157,7 +158,8 @@ module Sidereal
           DELETE => Node.new,
           PATCH => Node.new,
           PUT => Node.new,
-          HEAD => Node.new
+          HEAD => Node.new,
+          OPTIONS => Node.new
         }
       end
 
@@ -259,6 +261,23 @@ module Sidereal
       # @return [self]
       def head(path, handler = nil, &h)
         add HEAD, path, handler, &h
+      end
+
+      # Register an OPTIONS route, such as an answer to a CORS preflight. An
+      # OPTIONS request is matched only against OPTIONS routes.
+      #
+      # @param path [String] URL pattern
+      # @param handler [#call, nil] callable handler
+      # @yield (see .get)
+      # @yieldparam kwargs (see .get)
+      # @return [self]
+      # @example
+      #   options '/api/items' do
+      #     status 204
+      #     headers 'allow' => 'GET, POST, OPTIONS'
+      #   end
+      def options(path, handler = nil, &h)
+        add OPTIONS, path, handler, &h
       end
 
       # Register a GET redirect from one path to another.
@@ -369,10 +388,14 @@ module Sidereal
       # @yield (see .get)
       # @yieldparam kwargs (see .get)
       # @return [self]
+      # @raise [ArgumentError] if the router has no table for +verb+
       def add(verb, path, handler = nil, &h)
         handler ||= h
+        node = routes.fetch(verb) do
+          raise ArgumentError, "unsupported HTTP method #{verb.inspect}. Use one of #{routes.keys.join(', ')}"
+        end
         segments = compile(path)
-        merge_route!(routes[verb], segments, handler)
+        merge_route!(node, segments, handler)
         self
       end
 

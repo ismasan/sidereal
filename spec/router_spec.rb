@@ -42,6 +42,11 @@ class TestRouter < Sidereal::Router
     headers 'x-item-id' => id
   end
 
+  options '/items/:id' do |id:|
+    status 204
+    headers 'allow' => 'GET, PUT, PATCH, DELETE, HEAD, OPTIONS', 'x-item-id' => id
+  end
+
   redirect '/old', '/items'
 
   get '/context' do
@@ -163,6 +168,25 @@ RSpec.describe Sidereal::Router do
       head '/items/42'
       expect(last_response.status).to eq(200)
       expect(last_response.headers['x-item-id']).to eq('42')
+    end
+
+    it 'OPTIONS' do
+      options '/items/42'
+      expect(last_response.status).to eq(204)
+      expect(last_response.headers['allow']).to eq('GET, PUT, PATCH, DELETE, HEAD, OPTIONS')
+      expect(last_response.headers['x-item-id']).to eq('42')
+    end
+
+    it 'matches OPTIONS only against OPTIONS routes' do
+      options '/items'
+      expect(last_response.status).to eq(404)
+    end
+  end
+
+  describe '.add' do
+    it 'raises a clear error for a method it has no routes for' do
+      expect { Class.new(Sidereal::Router).add('TRACE', '/x') { body 'x' } }
+        .to raise_error(ArgumentError, /unsupported HTTP method "TRACE"/)
     end
   end
 

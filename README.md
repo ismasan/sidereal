@@ -1756,6 +1756,16 @@ end
 run MyRouter
 ```
 
+There's a helper for each verb the router serves: `get`, `post`, `put`, `patch`, `delete`, `head` and `options`. A request is matched only against routes of its own verb, so a `HEAD` or `OPTIONS` request gets a 404 unless you declare a route for it. Answering a CORS preflight, for example:
+
+```ruby
+options '/api/items' do
+  status 204
+  headers 'access-control-allow-origin' => 'https://example.com',
+          'access-control-allow-methods' => 'GET, POST'
+end
+```
+
 ### Callable handlers
 
 Any object responding to `#call(request, response, params)` can be used as a handler. Callable handlers can either modify the `response` object or return a raw Rack triplet (`[status, headers, body]`).
