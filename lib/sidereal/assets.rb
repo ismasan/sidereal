@@ -78,10 +78,9 @@ module Sidereal
     # References left as they are: URLs with a scheme (data:, https:),
     # root-relative paths and fragments.
     EXTERNAL_REF = %r{\A(?:[a-z][a-z0-9+.\-]*:|/|#)}i
-    NOT_FOUND = [404, { 'content-type' => 'text/plain', 'cache-control' => 'no-cache' }.freeze, ['Not found'].freeze].freeze
 
     private_constant :DIGEST_LENGTH, :KINDS, :BUNDLE_NAME, :DIGESTED_PATH,
-                     :CSS_URL, :EXTERNAL_REF, :NOT_FOUND
+                     :CSS_URL, :EXTERNAL_REF
 
     # A digest, and the modification time and size of the file it was computed
     # from, if any. Cached as one value, so a reader never pairs one's digest
@@ -348,7 +347,7 @@ module Sidereal
     def call(env)
       lock!
       match = DIGESTED_PATH.match(Rack::Utils.unescape_path(env[Rack::PATH_INFO].to_s).delete_prefix(PATH_PREFIX))
-      return NOT_FOUND unless match
+      return not_found unless match
 
       name = "#{match[:stem]}#{match[:ext]}"
       if name == BUNDLE_NAME
@@ -356,7 +355,7 @@ module Sidereal
       elsif (asset = find(name))
         serve_asset(env, asset, match[:digest])
       else
-        NOT_FOUND
+        not_found
       end
     end
 
@@ -504,7 +503,7 @@ module Sidereal
     end
 
     def serve_bundle(env, requested)
-      return NOT_FOUND if members(:css).empty?
+      return not_found if members(:css).empty?
 
       current = bundle_digest_of(true)
       return redirect(env, bundle_path) unless requested == current
@@ -557,6 +556,11 @@ module Sidereal
       headers['content-type'] = content_type
       headers['content-length'] = size.to_s
       [200, headers, env[Rack::REQUEST_METHOD] == 'HEAD' ? [] : body]
+    end
+
+    # A new response each time, so middleware can add headers to it.
+    def not_found
+      [404, { 'content-type' => 'text/plain', 'cache-control' => 'no-cache' }, ['Not found']]
     end
 
     def redirect(env, path)

@@ -556,10 +556,9 @@ module Sidereal
       end
     end
 
-    NOT_FOUND = [404, {'Content-Type' => 'text/html'}.freeze, ['Resource not found'].freeze].freeze
     EMPTY_PARAMS = {}.freeze
 
-    private_constant :NOT_FOUND, :EMPTY_PARAMS
+    private_constant :EMPTY_PARAMS
 
     private
 
@@ -570,8 +569,9 @@ module Sidereal
       query.transform_keys(&:to_sym).merge!(path_params)
     end
 
+    # A new response each time, so middleware can add headers to it.
     def not_found
-      NOT_FOUND
+      [404, { 'content-type' => 'text/html' }, ['Resource not found']]
     end
 
     # Immediately stop request processing and return a response.

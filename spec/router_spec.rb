@@ -301,6 +301,15 @@ RSpec.describe Sidereal::Router do
       head '/items'
       expect(last_response.status).to eq(404)
     end
+
+    it 'returns headers that middleware can add to' do
+      status, headers, = TestRouter.call(Rack::MockRequest.env_for('/nope'))
+      expect(status).to eq(404)
+      headers['x-added'] = 'yes'
+
+      _, headers, = TestRouter.call(Rack::MockRequest.env_for('/nope'))
+      expect(headers).not_to have_key('x-added')
+    end
   end
 
   describe 'request context' do

@@ -433,6 +433,14 @@ RSpec.describe Sidereal::Assets do
       expect(request('/_assets/app.css').first).to eq(404)
       expect(request('/_assets/bundle-0000000000000000.js').first).to eq(404)
     end
+
+    it 'returns 404 headers that middleware can add to' do
+      _, headers, = request('/_assets/nope-0000000000000000.css')
+      headers['x-added'] = 'yes'
+
+      _, headers, = request('/_assets/nope-0000000000000000.css')
+      expect(headers).not_to have_key('x-added')
+    end
   end
 
   describe '#digests' do
