@@ -524,7 +524,7 @@ module Sidereal
           return not_found unless node.param_child
 
           child = node.param_child
-          (path_params ||= {})[node.param_name] = Rack::Utils.unescape_path(segment)
+          (path_params ||= {})[node.param_name] = Rack::Utils.unescape_path(segment).force_encoding(Encoding::UTF_8)
         end
         node = child
         return not_found unless node.is_a?(Node)

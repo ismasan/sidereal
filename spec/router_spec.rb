@@ -123,6 +123,15 @@ RSpec.describe Sidereal::Router do
       expect(last_response.status).to eq(200)
       expect(last_response.body).to eq('item:a b.>')
     end
+
+    it 'decodes captured param values as UTF-8, like query params' do
+      env = Rack::MockRequest.env_for('/items/cr%C3%A8me%20br%C3%BBl%C3%A9e')
+      TestRouter.call(env)
+
+      id = env['router.params'][:id]
+      expect(id).to eq('crème brûlée')
+      expect(id.encoding).to eq(Encoding::UTF_8)
+    end
   end
 
   describe 'HTTP methods' do
