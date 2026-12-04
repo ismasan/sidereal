@@ -662,12 +662,14 @@ module Sidereal
       response.body = bd
     end
 
-    # Add headers to the response.
+    # Set headers on the response. Each one replaces any value the header
+    # already has, such as the default +content-type+. Names are
+    # case-insensitive.
     #
-    # @param h [Hash{String => String}] headers to add
+    # @param h [Hash{String => String}] headers to set
     def headers(h)
       h.each do |k, v|
-        response.add_header k, v
+        response.set_header k, v
       end
     end
 
@@ -727,9 +729,7 @@ module Sidereal
         file_headers['content-disposition'] = [disposition, *(content_disposition_filename(filename) if filename)].join('; ')
       end
 
-      # Set, not added: #headers appends, which would keep the default text/html.
-      file_headers.each { |name, value| response.set_header(name, value) }
-      halt st, file_body
+      halt st, file_headers, file_body
     end
 
     # +filename="..."+ with an ASCII fallback, and +filename*=+ with the name

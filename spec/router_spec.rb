@@ -49,6 +49,15 @@ class TestRouter < Sidereal::Router
 
   redirect '/old', '/items'
 
+  get '/halt-json' do
+    halt 401, { 'content-type' => 'application/json' }, '{"error":"unauthorized"}'
+  end
+
+  get '/plain' do
+    headers 'Content-Type' => 'text/plain'
+    body 'plain'
+  end
+
   get '/context' do
     body ["method:#{request.request_method}"]
   end
@@ -221,6 +230,20 @@ RSpec.describe Sidereal::Router do
       get '/old'
       expect(last_response.status).to eq(301)
       expect(last_response.headers['Location']).to eq('http://example.org/items')
+    end
+  end
+
+  describe '#headers' do
+    it 'replaces the default content type given in any case' do
+      get '/plain'
+      expect(last_response.headers['content-type']).to eq('text/plain')
+    end
+
+    it 'replaces the default content type passed to halt' do
+      get '/halt-json'
+      expect(last_response.status).to eq(401)
+      expect(last_response.headers['content-type']).to eq('application/json')
+      expect(last_response.body).to eq('{"error":"unauthorized"}')
     end
   end
 
