@@ -2578,6 +2578,23 @@ end
 
 In the handler, `cmd.payload.report.tempfile` is the uploaded file. A wrong content type fails decoding like any other constraint, and the error streams back to the field.
 
+The `max_size` policy limits the file's size, in bytes. It reads the size from disk, not the contents:
+
+```ruby
+attribute :report, Sidereal::Types::UploadedFile
+  .where(type: 'application/pdf')
+  .max_size(5 * 1024 * 1024) # "must be at most 5 MB"
+```
+
+Give it a Range for a minimum as well, or a minimum alone:
+
+```ruby
+Sidereal::Types::UploadedFile.max_size(1024..(5 * 1024 * 1024)) # "must be between 1 KB and 5 MB"
+Sidereal::Types::UploadedFile.max_size(1024..)                   # "must be at least 1 KB"
+```
+
+It applies only after Rack has written the whole upload to disk, so it doesn't protect the server from huge requests. Cap the request body size in front of the app for that.
+
 #### Store the file, dispatch a reference
 
 An uploaded file is usually something to keep, not something to send through the async runtime. So handle the upload command in the web request, put the file in storage there, and dispatch a different command that carries only a reference to it:

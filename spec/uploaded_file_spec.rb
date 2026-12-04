@@ -10,6 +10,10 @@ UploadedFileReport = Sidereal::Message.define('uploaded_file_spec.report') do
   attribute :report, Sidereal::Types::UploadedFile.where(type: 'application/pdf')
 end
 
+SmallUploadedFileReport = Sidereal::Message.define('uploaded_file_spec.small_report') do
+  attribute :report, Sidereal::Types::UploadedFile.where(type: 'application/pdf').max_size(13)
+end
+
 RSpec.describe Sidereal::Types::UploadedFile do
   include Rack::Test::Methods
 
@@ -69,6 +73,95 @@ RSpec.describe Sidereal::Types::UploadedFile do
       result = test_app.forms_codec.resolve('uploaded_file_spec.report', { title: 'Q3', report: 'report.pdf' })
 
       expect(result).not_to be_valid
+    end
+  end
+
+  describe 'the max_size policy' do
+    let(:test_app) { Class.new(Sidereal::App) { handle SmallUploadedFileReport } }
+
+    it 'accepts a file exactly the size of the limit' do
+      result = test_app.forms_codec.resolve('uploaded_file_spec.small_report', { report: rack_upload })
+
+      expect(result).to be_valid
+    end
+
+    it 'rejects a file larger than the limit' do
+      tempfile.seek(0, IO::SEEK_END)
+      tempfile.write('more bytes')
+      tempfile.rewind
+      result = test_app.forms_codec.resolve('uploaded_file_spec.small_report', { report: rack_upload })
+
+      expect(result).not_to be_valid
+      expect(result.errors[:report]).to eq('must be at most 13 bytes')
+    end
+
+    it 'gives the limit in the largest whole unit' do
+      type = described_class.max_size(1536)
+      tempfile.write('x' * 2000)
+      tempfile.rewind
+
+      expect(type.resolve(rack_upload).errors).to eq('must be at most 1.5 KB')
+    end
+
+    it 'can be applied with #policy too' do
+      tempfile.seek(0, IO::SEEK_END)
+      tempfile.write('more bytes')
+      tempfile.rewind
+
+      expect(described_class.policy(max_size: 13).resolve(rack_upload).errors).to eq('must be at most 13 bytes')
+    end
+
+    describe 'with a Range' do
+      def upload_of(size)
+        tempfile.truncate(0)
+        tempfile.write('x' * size)
+        tempfile.rewind
+        rack_upload
+      end
+
+      it 'accepts a file within the range, bounds included' do
+        type = described_class.max_size(1000..5000)
+
+        expect(type.resolve(upload_of(1000))).to be_valid
+        expect(type.resolve(upload_of(5000))).to be_valid
+      end
+
+      it 'rejects a file outside the range' do
+        type = described_class.max_size(1024..2048)
+
+        expect(type.resolve(upload_of(1023)).errors).to eq('must be between 1 KB and 2 KB')
+        expect(type.resolve(upload_of(2049)).errors).to eq('must be between 1 KB and 2 KB')
+      end
+
+      it 'excludes the end of an exclusive range' do
+        type = described_class.max_size(1024...2048)
+
+        expect(type.resolve(upload_of(2048)).errors).to eq('must be at least 1 KB and less than 2 KB')
+      end
+
+      it 'takes a minimum only' do
+        type = described_class.max_size(1024..)
+
+        expect(type.resolve(upload_of(1023)).errors).to eq('must be at least 1 KB')
+        expect(type.resolve(upload_of(100_000))).to be_valid
+      end
+
+      it 'takes a maximum only' do
+        type = described_class.max_size(..1024)
+
+        expect(type.resolve(upload_of(1025)).errors).to eq('must be at most 1 KB')
+        expect(type.resolve(upload_of(0))).to be_valid
+      end
+    end
+
+    it 'raises for a limit that is not a positive Integer or a non-empty Range of Integers' do
+      ['1024', 0, 5000..1000, 10...10, 1.5..3, -1..10, nil..nil].each do |limit|
+        expect { described_class.max_size(limit) }.to raise_error(ArgumentError, /max_size must be/), limit.inspect
+      end
+    end
+
+    it 'only applies to uploaded files' do
+      expect { Sidereal::Types::String.max_size(10) }.to raise_error(Plumb::Policies::UnknownPolicyError)
     end
   end
 

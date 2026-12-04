@@ -78,6 +78,77 @@ module Sidereal
       end
     end
 
+    # The +:max_size+ policy: an {UploadedFile} whose file size, in bytes, is
+    # outside the limit is invalid. The limit is an Integer maximum, or a Range
+    # of Integers for a minimum, a maximum or both:
+    #
+    #   attribute :avatar, Sidereal::Types::UploadedFile.max_size(2 * 1024 * 1024)
+    #   attribute :scan, Sidereal::Types::UploadedFile.max_size(1024..(5 * 1024 * 1024))
+    #   attribute :photo, Sidereal::Types::UploadedFile.max_size(10_000..)
+    #
+    # It reads the file's size from disk, not its contents.
+    module MaxSizePolicy
+      UNITS = %w[bytes KB MB GB].freeze
+
+      def self.call(type, limit)
+        range = to_range(limit)
+        type.check(message(range)) { |file| range === file.tempfile.size }
+      end
+
+      def self.for_type = UploadedFile
+      def self.helper = true
+
+      def self.to_range(limit)
+        case limit
+        in ::Integer if limit.positive?
+          0..limit
+        in ::Range if valid_range?(limit)
+          limit
+        else
+          raise ::ArgumentError,
+                "max_size must be a positive Integer or a non-empty Range of Integers, in bytes, but got #{limit.inspect}"
+        end
+      end
+
+      def self.valid_range?(range)
+        bounds = [range.begin, range.end].compact
+        return false if bounds.empty?
+        return false unless bounds.all? { |b| b.is_a?(::Integer) && !b.negative? }
+
+        range.begin.nil? || range.end.nil? || !range.none?
+      end
+
+      def self.message(range)
+        min = range.begin
+        max = range.end
+        if min.nil? || min.zero?
+          range.exclude_end? ? "must be less than #{format_bytes(max)}" : "must be at most #{format_bytes(max)}"
+        elsif max.nil?
+          "must be at least #{format_bytes(min)}"
+        elsif range.exclude_end?
+          "must be at least #{format_bytes(min)} and less than #{format_bytes(max)}"
+        else
+          "must be between #{format_bytes(min)} and #{format_bytes(max)}"
+        end
+      end
+
+      # 2097152 => "2 MB", 1536 => "1.5 KB"
+      def self.format_bytes(bytes)
+        exp = 0
+        size = bytes.to_f
+        while size >= 1024 && exp < UNITS.size - 1
+          size /= 1024
+          exp += 1
+        end
+        return "#{bytes} bytes" if exp.zero?
+
+        "#{size.round(1).to_s.delete_suffix('.0')} #{UNITS[exp]}"
+      end
+      private_class_method :to_range, :valid_range?, :message, :format_bytes
+    end
+
+    Plumb.policy :max_size, MaxSizePolicy
+
     # Registered as this file loads, before any message type is defined, because
     # each codec works out its encoders and pass-through types on its first compile.
     #

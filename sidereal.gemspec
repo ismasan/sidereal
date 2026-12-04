@@ -40,7 +40,7 @@ Gem::Specification.new do |spec|
   # and app authors register their own encoders on Plumb::Codec::JSON and
   # Plumb::Codec::Forms, so the codec API is part of Sidereal's public surface.
   # 0.4.1 encodes refined structs, which Types::UploadedFile.where(...) needs.
-  spec.add_dependency('plumb', '~> 0.4', '>= 0.4.1')
+  spec.add_dependency('plumb', '~> 0.4', '>= 0.4.3')
   # Sidereal's configuration is a sourced-component tree (Sidereal.config).
   spec.add_dependency('sourced-component', '~> 0.1', '>= 0.1.6')
   spec.add_dependency('rack', '~> 3')
