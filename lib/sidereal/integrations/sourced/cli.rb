@@ -139,8 +139,12 @@ module Sidereal
             when 'command', 'event'
               [node.id, node.name].compact.join('  ')
             when 'automation'
-              state = node.state if node.respond_to?(:state)
-              state ? "#{node.name}  in #{node.group_id}, state #{state}" : "#{node.name}  in #{node.group_id}"
+              states = node.respond_to?(:states) ? Array(node.states) : []
+              case states
+              in [] then "#{node.name}  in #{node.group_id}"
+              in [state] then "#{node.name}  in #{node.group_id}, state #{state}"
+              else "#{node.name}  in #{node.group_id}, states #{states.join(', ')}"
+              end
             when 'readmodel'
               node.name.to_s
             else

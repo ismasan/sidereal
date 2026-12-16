@@ -5,7 +5,7 @@ require 'sidereal/integrations/sourced'
 require 'sidereal/integrations/sourced/cli'
 
 RSpec.describe Sidereal::Integrations::Sourced::CLI::TopologyTree do
-  SourcedCLISpecNode = Struct.new(:type, :id, :name, :group_id, :produces, :consumes, :schema, :transition, :state,
+  SourcedCLISpecNode = Struct.new(:type, :id, :name, :group_id, :produces, :consumes, :schema, :transition, :states,
                                   keyword_init: true)
 
   def command(id, name, produces: [], schema: nil)
@@ -16,8 +16,8 @@ RSpec.describe Sidereal::Integrations::Sourced::CLI::TopologyTree do
     SourcedCLISpecNode.new(type: 'event', id:, name:, produces: [], schema:, transition:)
   end
 
-  def automation(id, name, consumes:, produces: [], group: 'orders', state: nil)
-    SourcedCLISpecNode.new(type: 'automation', id:, name:, group_id: group, consumes:, produces:, state:)
+  def automation(id, name, consumes:, produces: [], group: 'orders', states: [])
+    SourcedCLISpecNode.new(type: 'automation', id:, name:, group_id: group, consumes:, produces:, states:)
   end
 
   def read_model(id, name, consumes:, produces: [])
@@ -109,13 +109,15 @@ RSpec.describe Sidereal::Integrations::Sourced::CLI::TopologyTree do
     expect(described_class.new(nodes).lines).not_to include(a_string_including('schema'))
   end
 
-  it "labels a machine's state events as states, and names the state its automations run in" do
+  it "labels a machine's state events as states, and names the states its automations run in" do
     lines = tree(
       command('order.pay', 'Pay', produces: ['order.runtime.paid', 'order.charged']),
       event('order.runtime.paid', 'Order::Paid', transition: true),
       event('order.charged', 'Order::Charged'),
       automation('paid-aut', 'actions(paid)', consumes: ['order.runtime.paid'], produces: ['order.ship'],
-                                              group: 'Order', state: 'paid')
+                                              group: 'Order', states: ['paid']),
+      automation('on-aut', 'on(paid | shipped, Refunded)', consumes: ['order.charged'], produces: [],
+                                                           group: 'Order', states: %w[paid shipped])
     )
 
     expect(lines).to eq([
@@ -123,7 +125,8 @@ RSpec.describe Sidereal::Integrations::Sourced::CLI::TopologyTree do
       '├─ state order.runtime.paid  Order::Paid',
       '│  └─ automation actions(paid)  in Order, state paid',
       '│     └─ command order.ship',
-      '└─ event order.charged  Order::Charged'
+      '└─ event order.charged  Order::Charged',
+      '   └─ automation on(paid | shipped, Refunded)  in Order, states paid, shipped'
     ])
   end
 
