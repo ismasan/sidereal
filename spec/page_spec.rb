@@ -304,6 +304,27 @@ RSpec.describe Sidereal::Page do
       end
     end
 
+    it "signs a page without channels into a token that's the same in every session, starts none, and resolves in any" do
+      enable_live_reload!
+      silent = Class.new(Sidereal::Page) do
+        path '/no-channels'
+        def channel_names = []
+      end
+      Sidereal::Page.register(silent)
+      response = Rack::Session::Cookie.new(->(env) {
+        described_class.stream_token(silent.new, {}, Struct.new(:request).new(Rack::Request.new(env)))
+        [200, {}, []]
+      }, secret: 'a' * 64).call(Rack::MockRequest.env_for('/'))
+
+      first = described_class.stream_token(silent.new, {}, context_with(session: session_with_id('s1')))
+      second = described_class.stream_token(silent.new, {}, context_with(session: session_with_id('s2')))
+
+      expect(first).to eq(second)
+      expect(response[1]).not_to have_key('set-cookie')
+      expect(described_class.resolve_stream(first, context_with(session: session_with_id('s3'))).channels)
+        .to eq([Sidereal::Assets::CHANNEL])
+    end
+
     it 'resolves no stream for a page without channels once live reload is off' do
       silent = Class.new(Sidereal::Page) do
         path '/no-channels'

@@ -519,7 +519,9 @@ module Sidereal
     # is rendered directly — layouts are page-only.
     #
     # @param cmp [#call] component responding to +#call(context:)+
-    # @param status [Integer] HTTP status code (default: 200)
+    # @param status [Integer, nil] HTTP status code. Defaults to a page's
+    #   {Sidereal::Page#http_status} (404 for a page {Sidereal::Page.not_found}
+    #   marked), and to 200 for anything else
     # @param layout [Class<Sidereal::Components::Layout>, nil] layout class to wrap a page in;
     #   defaults to the app's configured layout. Pass +nil+ to render a page without a layout.
     #   Ignored when +cmp+ is not a {Sidereal::Page}.
@@ -533,8 +535,8 @@ module Sidereal
     #   get '/healthz' do
     #     component HealthCheck.new
     #   end
-    def component(cmp, status: 200, layout: self.class.layout)
-      self.status status
+    def component(cmp, status: nil, layout: self.class.layout)
+      self.status(status || (cmp.is_a?(Sidereal::Page) ? cmp.http_status : 200))
       cmp = layout.new(cmp) if layout && cmp.is_a?(Sidereal::Page)
       body cmp.call(context: self)
     end

@@ -628,6 +628,25 @@ end
 - The same schema decodes the `params` signal on every SSE connect and reaction, so `params` in an `on` block is typed too. If signal params fail it, the page is neither rendered nor subscribed.
 - A custom type needs an encoder registered on `Plumb::Codec::Forms` before the page is defined (see [Serialization](#serialization)).
 
+### Pages with nothing to show
+
+When `load` finds nothing to show, it can still render the page, with a 404. Mark the page it returns with `not_found`, and render whatever the page shows for a missing thing:
+
+```ruby
+class OrderPage < Sidereal::Page
+  path '/orders/:id'
+
+  def self.load(params, _ctx)
+    order = Order.find(params[:id])
+    return not_found new(missing: 'No such order') unless order
+
+    new(order:)
+  end
+end
+```
+
+The page's route answers with `Page#http_status`, which is 200 unless `not_found` marked it, and so does `component` when it renders a page without an explicit `status:`. `load` also runs for live updates, into a stream that's already open, so a page marked there just renders as it would otherwise.
+
 ### SSE reactions
 
 Inside an `on` block, you have access to:
@@ -1124,7 +1143,7 @@ The `sidereal.assets.watcher` component checks the registered files every 0.3 se
 
 An image a stylesheet references changes that stylesheet's digest too, so it's swapped as well. A tab that reconnects also catches up, since a stream syncs the asset tags when it connects.
 
-It works in `:single` mode, which links each asset with its current digest. A `Page` that names no channels gets a stream too, which follows only its assets, not its session's messages. A route that renders HTML without a mounted `Page` has no stream, so it doesn't update. Assets registered inline only change when the app restarts.
+It works in `:single` mode, which links each asset with its current digest. A `Page` that names no channels gets a stream too, which follows only its assets, not its session's messages. Its stream URL isn't bound to a session, so rendering it starts none, and its HTML is the same in every session. A route that renders HTML without a mounted `Page` has no stream, so it doesn't update. Assets registered inline only change when the app restarts.
 
 ## The app's command line: `bin/sid`
 

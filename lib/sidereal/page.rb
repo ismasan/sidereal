@@ -237,7 +237,35 @@ module Sidereal
 
     private def session = context.session
 
+    # The HTTP status the page's route answers with when it renders the page:
+    # 200, unless {.not_found} marked it. Live updates re-render it into a
+    # stream that's already open, so they don't read it.
+    #
+    # @return [Integer]
+    def http_status = @http_status || 200
+
+    # @param status [Integer]
+    attr_writer :http_status
+
     class << self
+      # Mark +page+, as {.load} returns it, as having nothing to show, so its
+      # route answers 404 while still rendering it. The page decides what the
+      # 404 shows. Live updates keep rendering it as they would any page.
+      #
+      #   def self.load(params, ctx)
+      #     order = Order.find(params[:id])
+      #     return not_found new(missing: 'No such order') unless order
+      #
+      #     new(order:)
+      #   end
+      #
+      # @param page [Page]
+      # @return [Page] +page+
+      def not_found(page)
+        page.http_status = 404
+        page
+      end
+
       # The URL pattern the page is mounted on, with named segments
       # (+/accounts/:id/expenses+). Setting it recompiles {.query_schema}, so
       # the segments are picked up whether +path+ is declared before or after
@@ -331,7 +359,10 @@ module Sidereal
       # in. {.resolve_stream} turns it back into a {Stream}.
       #
       # A session that has no id yet is given one, by storing {SESSION_KEY}
-      # in it, so the stream has a {.session_channel}.
+      # in it, so the stream has a {.session_channel}. A page that names no
+      # channels only gets a stream for live reload, which follows its
+      # assets, not its session: its token is the same in every session,
+      # and doesn't start one.
       #
       # Only the params the page's {.query_schema} declares are signed.
       # Returns +nil+, for no stream, when the page names no channels and
@@ -356,9 +387,12 @@ module Sidereal
         return unless decoded.valid?
 
         signed_params = params.to_h.select { |key, _| decoded.value.key?(key.to_sym) }
-        start_session(ctx)
+        session = if channels.any?
+          start_session(ctx)
+          session_digest(ctx)
+        end
         signer.generate(
-          { 'page' => page_class.page_key, 'params' => signed_params, 'channels' => channels, 'session' => session_digest(ctx) },
+          { 'page' => page_class.page_key, 'params' => signed_params, 'channels' => channels, 'session' => session },
           purpose: STREAM_PURPOSE
         )
       end
@@ -375,7 +409,8 @@ module Sidereal
       # A request with no session at all, as from a browser that refuses
       # cookies, gets the page's channels without a session channel, rather
       # than +nil+, which would reload the page for a session it never
-      # keeps.
+      # keeps. A token for a page that named no channels isn't bound to a
+      # session, so it resolves in any.
       #
       # @param token [String] from {.stream_token}
       # @param ctx [Sidereal::App] the request's app instance
@@ -386,7 +421,7 @@ module Sidereal
         return unless data.valid?
 
         data = data.value
-        session = session_digest(ctx)
+        session = session_digest(ctx) if data['channels'].any?
         return unless session.nil? || data['session'] == session
 
         page_class = registry[data['page']]

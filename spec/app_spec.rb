@@ -228,7 +228,8 @@ RSpec.describe 'Sidereal::App.page' do
 
         define_singleton_method(:load) do |params, ctx|
           loaded << params
-          new(account_id: params[:id], user: ctx.session[:user])
+          page = new(account_id: params[:id], user: ctx.session[:user])
+          params[:id] == 404 ? not_found(page) : page
         end
 
         def initialize(account_id: nil, user: nil)
@@ -335,6 +336,20 @@ RSpec.describe 'Sidereal::App.page' do
     end
   end
 
+  it "answers 404 with the page, for a page load marked not_found, and still streams its updates" do
+    allow(Sidereal).to receive(:pubsub).and_return(fake_pubsub)
+
+    get '/accounts/404/expenses'
+
+    expect(last_response.status).to eq(404)
+    expect(last_response.body).to include('expenses')
+
+    get updates_url
+
+    expect(last_response.status).to eq(200)
+    expect(subscribed.first).to include('accounts.404')
+  end
+
   it 'responds 400 without loading the page when a path segment fails the schema' do
     get '/accounts/nope/expenses'
 
@@ -347,6 +362,75 @@ RSpec.describe 'Sidereal::App.page' do
 
     expect(last_response.status).to eq(400)
     expect(loaded).to be_empty
+  end
+end
+
+RSpec.describe 'Sidereal::App.page, without channels, with live reload on' do
+  include Rack::Test::Methods
+
+  let(:subscribed) { [] }
+
+  let(:page_app) do
+    Class.new(Sidereal::App) do
+      session(secret: 'a' * 64)
+
+      get '/login' do
+        session[:user] = 'ada'
+        'ok'
+      end
+
+      page '/about' do
+        define_singleton_method(:load) { |_params, _ctx| new }
+        def channel_names = []
+        def view_template = p { 'about' }
+      end
+    end
+  end
+
+  def app = page_app
+
+  def updates_url = last_response.body[/data-init="@get\('([^']*)'\)"/, 1]
+
+  before do
+    Sidereal.config.config!('sidereal.assets.live_reload') { true }
+    Sidereal.config.build!
+    subscribed = self.subscribed
+    channel = Struct.new(:patterns) do
+      def start(*) = self
+      def stop = self
+    end
+    pubsub = Class.new do
+      define_method(:subscribe) do |*patterns|
+        subscribed << patterns
+        channel.new(patterns)
+      end
+    end.new
+    allow(Sidereal).to receive(:pubsub).and_return(pubsub)
+  end
+
+  it 'starts no session for a visitor, and renders the same stream URL in every session' do
+    get '/about'
+    anonymous_url = updates_url
+
+    expect(last_response.headers).not_to have_key('set-cookie')
+
+    get '/login'
+    get '/about'
+
+    expect(updates_url).to eq(anonymous_url)
+  end
+
+  it "streams its assets in a session other than the one it rendered in, rather than reloading it" do
+    get '/about'
+    url = updates_url
+    get '/login'
+
+    get url
+
+    # An accepted stream stays open, so its body isn't read: a refused
+    # token would reload the page without subscribing.
+    expect(last_response.headers['content-type']).to include('text/event-stream')
+    expect(subscribed).to eq([[Sidereal::Assets::CHANNEL]])
   end
 end
 
