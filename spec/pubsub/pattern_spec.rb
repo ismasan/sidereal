@@ -48,6 +48,25 @@ RSpec.describe Sidereal::PubSub::Pattern do
       expect(re.match?('a.b.c')).to be true
     end
 
+    it 'matches no private channel with a wildcard, however specific' do
+      private_channels = [Sidereal::Page.session_channel_for('abc'), 'sidereal.sessions.abc.s1', 'sidereal.streams.s1']
+      patterns = %w[> sidereal.> sidereal.*.> *.*.* *.*.*.* sidereal.sessions.> sidereal.sessions.* sidereal.sessions.abc.* sidereal.streams.*]
+
+      patterns.product(private_channels).each do |pattern, channel|
+        expect(described_class.compile(pattern).match?(channel)).to be(false), "#{pattern} matched #{channel}"
+      end
+    end
+
+    it 'matches a private channel by its exact name' do
+      expect(described_class.compile('sidereal.sessions.abc').match?('sidereal.sessions.abc')).to be true
+    end
+
+    it 'matches channels that only resemble private ones with a wildcard' do
+      %w[sidereal.assets sidereal.sessions sidereal.sessionsx.a sidereal-sessions.a app.sidereal.sessions.a].each do |channel|
+        expect(described_class.compile('>').match?(channel)).to be(true), "> didn't match #{channel}"
+      end
+    end
+
     it 'escapes regex metacharacters in plain segments' do
       re = described_class.compile('a.b+c.d')
       expect(re.match?('a.b+c.d')).to be true

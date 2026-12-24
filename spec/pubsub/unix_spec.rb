@@ -128,6 +128,15 @@ RSpec.describe Sidereal::PubSub::Unix do
     end
   end
 
+  describe 'private channels' do
+    it 'delivers to a subscription to the exact name, not to wildcards' do
+      publish = ->(p) { p.publish('sidereal.sessions.abc', UnixPubSubMsg.new(payload: { tag: 'a' })) }
+
+      expect(collect_from(['>', 'sidereal.sessions.*'], publish)).to be_empty
+      expect(collect_from(['>', 'sidereal.sessions.abc'], publish).map { |m| m.payload.tag }).to eq(['a'])
+    end
+  end
+
   describe 'exact + wildcard coexistence' do
     it 'delivers to both subscribers' do
       exact_received = []
