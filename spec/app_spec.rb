@@ -469,7 +469,10 @@ RSpec.describe 'Sidereal::App.page, with a query' do
         end
         define_singleton_method(:load) { |params, _ctx| new(params) }
         define_method(:initialize) { |params| @params = params }
-        def view_template = p { "results for #{@params.inspect}" }
+        def view_template
+          p { "results for #{@params.inspect}" }
+          query { |f| f.text_field :q }
+        end
       end
     end
 
@@ -578,9 +581,12 @@ RSpec.describe 'Sidereal::App.page, with a query' do
           calls << published.size
           browser.patch_elements load_page(query)
         end
-        load_and_submit({ q: 'tea' })
+        get '/shops/7/search'
+        form = last_response.body[/'Sidereal-Query-Form': '([^']+)'/, 1]
+        load_and_submit({ q: 'tea' }, form:)
 
         expect(last_response.status).to eq(200)
+        expect(last_response.body).to include('<input value="tea" data-preserve-attr="value"')
         expect(last_response.body).to include('results for {id: &quot;7&quot;, account: 1, q: &quot;tea&quot;}')
         expect(calls).to eq([0])
         expect(published.size).to eq(1)

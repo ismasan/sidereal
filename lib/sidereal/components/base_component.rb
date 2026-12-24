@@ -233,6 +233,11 @@ module Sidereal
         render Sidereal::Components::Command.new(klass, *args), &block
       end
 
+      # A form that changes the filters of the page rendering it. See {Query}.
+      private def query(**attrs, &block)
+        render Sidereal::Components::Query.new(attrs), &block
+      end
+
       # The URL of one of the app's assets. See {Sidereal::App#asset_url}.
       #
       #   img(src: asset_url('logo.svg'))

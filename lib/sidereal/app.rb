@@ -186,7 +186,7 @@ module Sidereal
           page_params = page_class.parse_params(params)
           halt 400, 'Bad Request' unless page_params.valid?
 
-          component page_class.load(page_params.value, self), layout:
+          component page_class.load_for(page_params.value, self), layout:
         end
 
         self
@@ -551,7 +551,7 @@ module Sidereal
     # @return [Sidereal::Page]
     private def load_page(query)
       page_class = Sidereal::Page.for_query(query)
-      page_class.load(page_class.query_params(query), self)
+      page_class.load_for(page_class.query_params(query), self, form: query.metadata[Query::FORM_KEY])
     end
 
     # Reloads the page, at most once every 10 seconds per tab: a token that

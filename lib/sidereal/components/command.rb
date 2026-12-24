@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'base_component'
+require_relative 'form_fields'
 
 module Sidereal
   module Components
@@ -53,35 +54,7 @@ module Sidereal
     #     button(type: :submit) { 'New game' }
     #   end
     class Command < BaseComponent
-      # Immutable id builder. {#sub} appends a +-suffix+ segment, so a prefix
-      # like +"todos_add_todo-cmd"+ grows into +"todos_add_todo-cmd-title"+ then
-      # +"...-wrapper"+ / +"...-errors"+.
-      LocalID = Data.define(:name) do
-        # @return [String] the id
-        def to_s = name
-
-        # @param n [#to_s] the suffix segment to append
-        # @return [LocalID] a new id with +-n+ appended
-        def sub(n)
-          self.class.new("#{name}-#{n}")
-        end
-      end
-
-      # The +<span>+ that holds a field's validation errors. Rendered empty on
-      # first paint (id +"<field_id>-errors"+) so the server can later target it
-      # by id and stream error text into it over SSE.
-      class ErrorMessages < Phlex::HTML
-        # @param field_id [#to_s] the field's id prefix (errors id is derived from it)
-        # @param errors [String, Array<String>] error message(s); joined with ", "
-        def initialize(field_id, errors = [])
-          @id = [field_id, 'errors'].join('-')
-          @errors = Array(errors).join(', ')
-        end
-
-        def view_template
-          span(id: @id, class: 'command-field__errors') { @errors }
-        end
-      end
+      include FormFields
 
       # @param command [Class<Sidereal::Message>, Sidereal::Message] the command
       #   to submit. A class renders a blank form; an instance renders its
@@ -175,21 +148,6 @@ module Sidereal
         end
       end
 
-      # A text input bound to +command[payload][name]+, wrapped for error
-      # streaming.
-      #
-      # @param name [Symbol, String] the payload attribute name
-      # @param args [Hash] extra attributes merged onto the +<input>+; an
-      #   explicit +:value+ wins over the command's own
-      # @return [void]
-      # @example
-      #   f.text_field :title, placeholder: 'What needs doing?'
-      def text_field(name, args = {})
-        with_errors(name) do |id|
-          input(value: form_value(name), **args.merge(id:, type: 'text', name: "command[payload][#{name}]"))
-        end
-      end
-
       # A +<textarea>+ bound to +command[payload][name]+, wrapped for error
       # streaming.
       #
@@ -205,34 +163,6 @@ module Sidereal
       def text_area(name, args = {})
         with_errors(name) do |id|
           textarea(**args.merge(id:, name: "command[payload][#{name}]")) { form_value(name) }
-        end
-      end
-
-      # A number input bound to +command[payload][name]+, wrapped for error
-      # streaming.
-      #
-      # @param name [Symbol, String] the payload attribute name
-      # @param args [Hash] extra attributes merged onto the +<input>+
-      # @return [void]
-      def number_field(name, args = {})
-        with_errors(name) do |id|
-          input(value: form_value(name), **args.merge(id:, type: 'number', name: "command[payload][#{name}]"))
-        end
-      end
-
-      # A date input bound to +command[payload][name]+, wrapped for error
-      # streaming.
-      #
-      # The browser submits +YYYY-MM-DD+, which is the form the codec decodes
-      # into a Date and the form it encodes one back to — so a +Types::Date+
-      # attribute round-trips with no conversion of your own.
-      #
-      # @param name [Symbol, String] the payload attribute name
-      # @param args [Hash] extra attributes merged onto the +<input>+
-      # @return [void]
-      def date_field(name, args = {})
-        with_errors(name) do |id|
-          input(value: form_value(name), **args.merge(id:, type: 'date', name: "command[payload][#{name}]"))
         end
       end
 
@@ -253,69 +183,6 @@ module Sidereal
         end
       end
 
-      # A +<select>+ bound to +command[payload][name]+, wrapped for error
-      # streaming.
-      #
-      # Each option is either a bare value, used as both its label and its
-      # value, or a +[label, value]+ pair, so a Hash works too. Values are sent
-      # as +#to_s+, and the option whose value matches the command's encoded
-      # value is selected. For an optional attribute, add a blank option such
-      # as +['Pick one', '']+.
-      #
-      # @param name [Symbol, String] the payload attribute name
-      # @param options [Enumerable<Object, Array(Object, Object)>] the choices
-      # @param args [Hash] extra attributes merged onto the +<select>+
-      # @return [void]
-      # @example
-      #   f.select_field :size, [['Small', 's'], ['Large', 'l']]
-      #   f.select_field :seats, [1, 2, 3]
-      def select_field(name, options, args = {})
-        current = form_value(name)
-
-        with_errors(name) do |id|
-          select(**args.merge(id:, name: "command[payload][#{name}]")) do
-            options.each do |opt|
-              label, value = opt.is_a?(Array) ? opt : [opt, opt]
-              value = value.to_s
-              option(value:, selected: value == current) { label.to_s }
-            end
-          end
-        end
-      end
-
-      # A checkbox bound to +command[payload][name]+, wrapped for error
-      # streaming.
-      #
-      # Two inputs share the name, because an unchecked box submits nothing at
-      # all. Rack keeps the last value for a repeated key, so a checked box
-      # sends +"1"+ and an unchecked one the hidden +"0"+ — the two strings
-      # Plumb's Forms codec reads as +true+ and +false+.
-      #
-      # @param name [Symbol, String] the payload attribute name
-      # @param args [Hash] extra attributes merged onto the +<input>+
-      # @return [void]
-      def check_box(name, args = {})
-        with_errors(name) do |id|
-          input(type: 'hidden', name: "command[payload][#{name}]", value: '0')
-          input(
-            checked: payload_value(name) == true,
-            **args.merge(id:, type: 'checkbox', value: '1', name: "command[payload][#{name}]")
-          )
-        end
-      end
-
-      # The id of the input a field helper renders for +name+, for a
-      # +<label for>+ or an +aria-describedby+. Field helpers ignore an +:id+
-      # you pass them, because the server streams validation errors back to
-      # ids derived from this one.
-      #
-      # @param name [Symbol, String] the payload attribute name
-      # @return [String]
-      # @example
-      #   label(for: f.field_id(:title)) { 'Title' }
-      #   f.text_field :title
-      def field_id(name) = @cid.sub(name).to_s
-
       # The command being rendered, holding its Ruby values — a Boolean is
       # +true+, a Date a Date. Only what an +<input>+ literally carries is ever a
       # String, so form blocks can branch on this directly.
@@ -324,6 +191,8 @@ module Sidereal
       attr_reader :command
 
       private
+
+      def input_name(name) = "command[payload][#{name}]"
 
       # Inside {BaseComponent#with_machine}, refuse to render a form for a
       # command the machine handles but doesn't accept in its current state.
@@ -342,35 +211,6 @@ module Sidereal
               "Available: #{names.empty? ? 'nothing' : names.join(', ')}"
       end
 
-      # Make a value safe to embed in a DOM id by collapsing any char outside
-      # +[A-Za-z0-9_-]+ to +_+ (so a dotted command type like
-      # +"todos.add_todo"+ becomes +"todos_add_todo"+). The dotted type is left
-      # intact in the +command[type]+ hidden field — only ids are sanitized.
-      #
-      # @param value [#to_s]
-      # @return [String]
-      def sanitize_id(value) = value.to_s.gsub(/[^A-Za-z0-9_-]/, '_')
-
-      # Render a field inside its +.command-field+ wrapper, yielding the field
-      # id and appending an empty {ErrorMessages} span. Produces the three
-      # coordinated ids the SSE error path targets: +<cid>-<name>+ (input),
-      # +<cid>-<name>-wrapper+ (div), +<cid>-<name>-errors+ (span).
-      #
-      # @param name [Symbol, String] the field name
-      # @yieldparam id [String] the input's id
-      # @return [void]
-      def with_errors(name, &)
-        #[cid]-[name]
-        field_id = @cid.sub(name)
-
-        # [cid]-[name]-wrapper
-        div id: field_id.sub('wrapper').to_s, class: 'command-field' do
-          yield field_id.to_s
-          #[cid]-[name]-errors
-          render ErrorMessages.new(field_id)
-        end
-      end
-
       # One attribute's Ruby value, for the field helpers that branch on a value
       # rather than render it (a checkbox's +checked+).
       #
@@ -379,17 +219,6 @@ module Sidereal
       #   attribute is unset
       def payload_value(name)
         command.payload&.to_h&.[](name.to_sym)
-      end
-
-      # The same value as the String the +value+ attribute carries, from the one
-      # encode pass. An attribute that is unset — or that the command holds in a
-      # form the codec cannot render — is absent, so no +value+ is emitted at all,
-      # which is what a blank field wants.
-      #
-      # @param name [Symbol, String] the payload attribute name
-      # @return [String, nil]
-      def form_value(name)
-        form_values[name.to_s]
       end
 
       # Encoded once per render, not once per field. The codec resolves the whole

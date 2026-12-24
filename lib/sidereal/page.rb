@@ -14,8 +14,9 @@ module Sidereal
   class Page < Components::BaseComponent
     METHOD_PREFIX = '__on_'
 
-    # Fiber-local slot holding the page class being rendered, so a command
-    # form anywhere in the component tree can register itself on that page.
+    # Fiber-local slot holding the page being rendered, so a command form
+    # anywhere in the component tree can register itself on that page, and a
+    # query form can show its filters.
     # +Thread.current[]+ is fiber-local, which is what makes this safe under
     # Async: each render runs to completion inside one fiber, and Phlex tracks
     # its own current component the same way.
@@ -226,7 +227,7 @@ module Sidereal
       private
 
       def load(params)
-        @page.load(params, context)
+        @page.load_for(params, context, form: @query && @query.metadata[Query::FORM_KEY])
       end
 
       # Load the page from its current params and patch it in. Loading can wait
@@ -340,7 +341,7 @@ module Sidereal
     # before, which is +nil+ except for a page rendered inside another.
     private def around_template(&)
       previous = Thread.current[RENDERING_KEY]
-      Thread.current[RENDERING_KEY] = self.class
+      Thread.current[RENDERING_KEY] = self
       super(&)
     ensure
       Thread.current[RENDERING_KEY] = previous
@@ -398,6 +399,16 @@ module Sidereal
     end
 
     private def session = context.session
+
+    # The params a page was loaded with, and the id prefix of the query form
+    # that last changed its filters, or +nil+ if none has.
+    CurrentQuery = Data.define(:params, :form)
+
+    # What {.load_for} loaded the page with, for its query forms. +nil+ for a
+    # page without filters, or one that wasn't loaded that way.
+    #
+    # @return [CurrentQuery, nil]
+    attr_accessor :current_query
 
     # The HTTP status the page's route answers with when it renders the page:
     # 200, unless {.not_found} marked it. Live updates re-render it into a
@@ -839,9 +850,13 @@ module Sidereal
       # page render. Set by {#around_template}.
       #
       # @return [Class<Page>, nil]
-      def rendering
-        Thread.current[RENDERING_KEY]
-      end
+      def rendering = rendering_page&.class
+
+      # The page currently rendering in this fiber, or +nil+ outside a page
+      # render.
+      #
+      # @return [Page, nil]
+      def rendering_page = Thread.current[RENDERING_KEY]
 
       # Whether command forms rendered inside this page register the page to
       # reload on their command — the default. See {.disable_causal_reactivity!}.
@@ -862,6 +877,18 @@ module Sidereal
 
       def load(params, ctx)
         raise NotImplementedError
+      end
+
+      # {.load} the page, and tell it what its query forms show.
+      #
+      # @param params [Hash{Symbol => Object}] decoded params
+      # @param ctx [Sidereal::App] the request's app instance
+      # @param form [String, nil] the id prefix of the form that sent the filters
+      # @return [Page]
+      def load_for(params, ctx, form: nil)
+        page = load(params, ctx)
+        page.current_query = CurrentQuery.new(params:, form:) if query_class && page.is_a?(Page)
+        page
       end
 
       def interested?(sse)
@@ -918,6 +945,13 @@ module Sidereal
         subclass.disable_causal_reactivity! unless causal_reactivity?
       end
 
+      # @return [Array<Symbol>] the names of the path's +:segment+s
+      def path_segments
+        return [] unless path
+
+        path.split('/').filter_map { |segment| segment.delete_prefix(':').to_sym if segment.start_with?(':') }
+      end
+
       protected
 
       # The reaction to {.query_class}, held while there's no class to register
@@ -925,13 +959,6 @@ module Sidereal
       attr_writer :query_reaction
 
       private
-
-      # The names of the path's +:segment+s.
-      def path_segments
-        return [] unless path
-
-        path.split('/').filter_map { |segment| segment.delete_prefix(':').to_sym if segment.start_with?(':') }
-      end
 
       # Build {.query_schema} and its decoder from the path segments and the
       # declared schema. A schema with no keys would let any Hash through, so
