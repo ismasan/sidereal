@@ -29,11 +29,16 @@ module Sidereal
     #     f.text_field :q
     #     f.select_field :sort, %w[name price]
     #   end
+    #
+    # @example Send sooner, for a page that's quick to load
+    #   query on: 'input', debounce: 100 do |f|
+    #     f.text_field :q
+    #   end
     class Query < BaseComponent
       include FormFields
 
-      # How long to wait for a pause in typing before sending the filters.
-      DEBOUNCE = '250ms'
+      # The default +debounce+, in milliseconds.
+      DEBOUNCE = 250
 
       # The local signals a page's layout sets for its query forms: the URL to
       # post to, and the number of the last query sent. Local ones, which
@@ -51,12 +56,15 @@ module Sidereal
       #   the rest are passed through to the +<form>+ element:
       # @option attrs [String, Array<String>] :on DOM event(s) that send the
       #   filters, besides +submit+. +input+ waits for a pause in typing
+      # @option attrs [Integer] :debounce (250) how long that pause is, in
+      #   milliseconds. +0+ sends the filters on every +input+ event
       # @option attrs [#to_s] :key ('query') discriminator for the id prefix, for
       #   each of several query forms on a page
       def initialize(attrs = {})
         @on = ['submit', *attrs[:on]].uniq
         @key = attrs[:key] || 'query'
-        @attrs = attrs.except(:on, :key)
+        @debounce = Integer(attrs.fetch(:debounce, DEBOUNCE))
+        @attrs = attrs.except(:on, :key, :debounce)
       end
 
       def view_template
@@ -94,7 +102,7 @@ module Sidereal
         @on.to_h do |event|
           case event.to_s
           when 'submit' then ['on:submit', "$#{URL_SIGNAL} ? #{send_query} : el.submit()"]
-          when 'input' then ["on:input__debounce.#{DEBOUNCE}", "$#{URL_SIGNAL} && #{send_query}"]
+          when 'input' then ["on:input#{"__debounce.#{@debounce}ms" if @debounce.positive?}", "$#{URL_SIGNAL} && #{send_query}"]
           else ["on:#{event}", "$#{URL_SIGNAL} && #{send_query}"]
           end
         end

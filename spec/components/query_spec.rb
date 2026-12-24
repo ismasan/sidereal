@@ -80,6 +80,27 @@ RSpec.describe Sidereal::Components::Query do
     expect(render).not_to include('data-preserve-attr')
   end
 
+  context 'with a debounce' do
+    let(:options) { { on: 'input', debounce: } }
+
+    { 100 => 'data-on:input__debounce.100ms="', 0 => 'data-on:input="' }.each do |ms, attribute|
+      context "of #{ms}" do
+        let(:debounce) { ms }
+
+        it 'waits that long after an input event' do
+          expect(render).to include(attribute)
+          expect(render).not_to include(' debounce=')
+        end
+      end
+    end
+
+    context "that isn't a number" do
+      let(:debounce) { 'soon' }
+
+      it('raises') { expect { render }.to raise_error(ArgumentError) }
+    end
+  end
+
   context 'with a key' do
     let(:options) { { key: 'top bar', class: 'search' } }
 
