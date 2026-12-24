@@ -18,6 +18,10 @@ UnixPubSubRich = Sidereal::Message.define('unix_pubsub_spec.rich') do
   attribute :kind, Sidereal::Types::Symbol
 end
 
+UnixPubSubQuery = Sidereal::Query.define('unix_pubsub_spec.query') do
+  filter? :from, Sidereal::Types::Date
+end
+
 RSpec.describe Sidereal::PubSub::Unix do
   around(:each) do |example|
     # Use /tmp directly so socket paths fit inside the 104-byte sun_path limit
@@ -64,6 +68,16 @@ RSpec.describe Sidereal::PubSub::Unix do
 
       Sync { |task| expect { pubsub.start(task) }.to change(codec, :compiled?).from(false).to(true) }
     end
+  end
+
+  it "carries a query and its metadata to a stream's private channel" do
+    metadata = { Sidereal::Query::STREAM_KEY => 'a1', Sidereal::Query::SEQUENCE_KEY => 3, Sidereal::Query::RENDERED_KEY => true }
+    query = UnixPubSubQuery.new(payload: { from: Date.new(2026, 1, 2) }, metadata:)
+    channel = Sidereal::Page.stream_channel_for('a1')
+
+    received = collect_from(channel, ->(p) { p.publish(channel, query) })
+
+    expect(received).to eq([query])
   end
 
   describe 'exact-match subscription' do

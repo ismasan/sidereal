@@ -366,6 +366,74 @@ RSpec.describe 'Sidereal::App.page' do
   end
 end
 
+RSpec.describe 'Sidereal::App.page, with a query' do
+  include Rack::Test::Methods
+
+  let(:pubsub) { Sidereal::PubSub::Memory.new }
+  let(:page_class) do
+    Class.new(Sidereal::Page) do
+      path '/shops/:id/search'
+      query_schema { filter? :q, String }
+      define_singleton_method(:load) { |params, _ctx| new(params) }
+      define_method(:initialize) { |params| @params = params }
+      def view_template = p { "results for #{@params.inspect}" }
+    end
+  end
+  let(:page_app) do
+    page_class = self.page_class
+    Class.new(Sidereal::App) do
+      session(secret: 'a' * 64)
+      page page_class
+    end
+  end
+
+  def app = Rack::URLMap.new('/admin' => page_app)
+
+  # A client that hangs up at its first heartbeat after receiving +last+.
+  def client(last)
+    Class.new do
+      attr_reader :received
+
+      define_method(:initialize) { @received = +'' }
+      define_method(:<<) do |data|
+        raise Errno::EPIPE if @received.include?(last)
+
+        @received << data
+        self
+      end
+      def close(*) = nil
+    end.new
+  end
+
+  before do
+    Sidereal.config.build!
+    allow(Sidereal).to receive(:pubsub).and_return(pubsub)
+  end
+
+  it "streams the page with the browser's filters, then with those of a query to its private channel" do
+    get '/admin/shops/7/search?q=old'
+    url = last_response.body[/data-init="@get\('([^']*)'\)"/, 1]
+    stream = Sidereal::Page.resolve_stream(url.split('/').last, page_app.new(last_request))
+    query = page_class.query_class.new(payload: { id: '7', q: 'tea' }, metadata: { Sidereal::Query::STREAM_KEY => stream.id })
+    cookie = last_response.headers['set-cookie'].split(';').first
+    signals = { page_query: 'q=kept' }
+    _, _, body = app.call(Rack::MockRequest.env_for(url, params: { datastar: JSON.generate(signals) }, 'HTTP_COOKIE' => cookie))
+    socket = client('replaceState')
+
+    Sync do |task|
+      reader = task.async { body.call(socket) }
+      task.sleep(0.01)
+      pubsub.publish(stream.channels.last, query)
+      reader.wait
+    end
+
+    events = socket.received
+    expect(events).to match(/results for .*kept.*results for .*tea.*page_query":"q=tea".*replaceState/m)
+    expect(events).to include('("/admin/shops/7/search?q=tea")')
+    expect(events).not_to include('old')
+  end
+end
+
 RSpec.describe 'Sidereal::App.page, without channels, with live reload on' do
   include Rack::Test::Methods
 

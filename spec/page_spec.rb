@@ -32,6 +32,10 @@ class FakeSSE
     @patches << { component: component, options: options }
   end
 
+  def patch_signals(signals) = patched_signals << signals
+
+  def patched_signals = @patched_signals ||= []
+
   def scripts = @scripts ||= []
 
   def execute_script(script, options = {})
@@ -361,7 +365,7 @@ RSpec.describe Sidereal::Page do
       expect(stream.id).to match(/\A\h{32}\z/)
       expect(stream).to eq(
         Sidereal::Page::Stream.new(
-          page_class:, params: { id: 42 }, id: stream.id,
+          page_class:, params: { id: 42 }, id: stream.id, page_channels: ['orders.>', 'accounts.a9'],
           channels: ['orders.>', 'accounts.a9', described_class.session_channel(ctx), "#{described_class.session_channel(ctx)}.#{stream.id}"]
         )
       )
@@ -1254,6 +1258,326 @@ RSpec.describe Sidereal::Page do
           runner.wait
         end
       }.to raise_error(RuntimeError, 'boom')
+    end
+  end
+
+  describe 'queries in a stream' do
+    let(:pubsub) { Sidereal::PubSub::Memory.new }
+    let(:sse) { FakeSSE.new }
+    # Each load is announced on +loads+ with its params. It waits for +gate+
+    # when +gated+.
+    let(:loads) { Async::Queue.new }
+    let(:gate) { Async::Queue.new }
+    let(:gated) { false }
+    let(:params) { { id: '1', account: 7, q: 'old' } }
+    let(:page_class) do
+      loads, gate, gated = self.loads, self.gate, self.gated
+      Class.new(Sidereal::Page) do
+        path '/shops/:id/search'
+        query_schema do
+          attribute :account, Sidereal::Types::Integer
+          filter? :q, String
+          filter? :from, Sidereal::Types::Date
+          filter? :tags, Sidereal::Types::Array[String]
+        end
+        on PageTestItemAdded
+        on PageTestNotification do |evt|
+          browser.patch_elements "#{evt.payload.text} #{params[:q]}"
+        end
+
+        attr_reader :params
+
+        define_method(:initialize) { |params| @params = params }
+
+        define_singleton_method(:load) do |params, _ctx|
+          loads << params
+          gate.pop if gated
+          new(params)
+        end
+
+        # A filter that changes what the page listens to.
+        def channel_names = params[:q] == 'elsewhere' ? ['other'] : ['shop', 'system']
+
+        def view_template = div { params[:q] }
+      end
+    end
+    let(:ctx) { Struct.new(:script_name) { def url(path, _absolute) = "#{script_name}#{path}" }.new('/app') }
+
+    def item = PageTestItemAdded.new(payload: { title: 'x' })
+
+    def query(stream: 'tab1', sequence: nil, form: nil, rendered: nil, **payload)
+      metadata = {
+        Sidereal::Query::STREAM_KEY => stream,
+        Sidereal::Query::SEQUENCE_KEY => sequence,
+        Sidereal::Query::FORM_KEY => form,
+        Sidereal::Query::RENDERED_KEY => rendered
+      }.compact
+      page_class.query_class.new(payload: { id: '1', account: 7, **payload }, metadata:)
+    end
+
+    # Streams the page, yielding a publisher once the first render has loaded.
+    # Whatever is published gets rendered before this returns.
+    def stream(id: 'tab1', channel_names: %w[system shop])
+      Sync do |task|
+        channel = pubsub.subscribe('shop')
+        runner = task.async { page_class.stream(channel, sse, params, ctx, id:, channel_names:) }
+        loads.pop
+        yield ->(*messages) { messages.each { |message| pubsub.publish('shop', message) } }
+        gate.close
+        channel.stop
+        runner.wait
+      end
+    end
+
+    def rendered
+      sse.patches.map { |patch| patch[:component] }.map { |component| component.is_a?(page_class) ? component.params : component }
+    end
+
+    def urls = sse.scripts.filter_map { |script| script[/location\.origin \+ path \+ location\.hash\)\)\("(.*?)"\)/, 1] }
+
+    it 'renders with the filters of the last query from then on' do
+      stream do |publish|
+        publish.(query(q: 'tea', from: Date.new(2026, 1, 2)))
+        loads.pop
+        publish.(item)
+      end
+
+      expect(rendered).to eq([params, *[{ id: '1', account: 7, q: 'tea', from: Date.new(2026, 1, 2) }] * 2])
+    end
+
+    it 'clears the filters a query leaves out' do
+      stream { |publish| publish.(query) }
+
+      expect(rendered.last).to eq({ id: '1', account: 7 })
+      expect(sse.patched_signals).to eq([{ 'page_query' => '' }])
+    end
+
+    it 'takes only the filters from a query' do
+      stream { |publish| publish.(query(id: '2', account: 8, q: 'tea')) }
+
+      expect(rendered.last).to eq({ id: '1', account: 7, q: 'tea' })
+    end
+
+    it 'gives handlers the current filters' do
+      stream { |publish| publish.(query(q: 'tea'), PageTestNotification.new(payload: { text: 'found' })) }
+
+      expect(rendered).to include('found tea')
+    end
+
+    it 'ignores a query for another stream, or for none' do
+      stream { |publish| publish.(query(stream: 'tab2', q: 'tea'), query(stream: nil, q: 'tea')) }
+      expect(rendered).to eq([params])
+    end
+
+    it 'takes no queries in a stream without an id' do
+      stream(id: nil) { |publish| publish.(query(stream: nil, q: 'tea')) }
+      expect(rendered).to eq([params])
+    end
+
+    it 'ignores a query older than the last one, and applies one without a number' do
+      stream do |publish|
+        publish.(query(q: 'two', sequence: 2), query(q: 'one', sequence: 1))
+        expect(loads.pop[:q]).to eq('two')
+        publish.(query(q: 'any'))
+        expect(loads.pop[:q]).to eq('any')
+        publish.(query(q: 'one', sequence: 1), query(q: 'three', sequence: 3))
+        expect(loads.pop[:q]).to eq('three')
+      end
+      expect(rendered.last[:q]).to eq('three')
+    end
+
+    it 'updates the signal and the URL, and clears the errors of the form' do
+      stream { |publish| publish.(query(q: 'a b&c', tags: %w[x y], form: 'search-cmd')) }
+
+      encoded = 'q=a+b%26c&tags%5B%5D=x&tags%5B%5D=y'
+      expect(sse.patched_signals).to eq([{ 'page_query' => encoded }])
+      expect(urls.size).to eq(1)
+      url = URI(urls.first)
+      expect(url.path).to eq('/app/shops/1/search')
+      expect(page_class.parse_params(Rack::Utils.parse_nested_query(url.query).merge('id' => '1')).value).to eq(rendered.last)
+      expect(sse.scripts.first).to include(%q[("search-cmd", {"q":"","from":"","tags":""})])
+    end
+
+    it "keeps a form's id from closing the script tag or its string" do
+      stream { |publish| publish.(query(form: %q(x"<b></script><!--))) }
+
+      expect(sse.scripts.first).not_to include('<')
+      expect(sse.scripts.first).to include('("x\"\u003cb>')
+    end
+
+    context 'when the new filters change the page channels' do
+      it 'navigates to the new URL instead of patching the page' do
+        stream { |publish| publish.(query(q: 'elsewhere'), item) }
+
+        expect(rendered).to eq([params])
+        expect(sse.scripts).to eq([%q[((path) => location.replace(location.origin + path))("/app/shops/1/search?account=7&q=elsewhere")]])
+      end
+
+      it 'navigates once, whatever arrives before the browser leaves' do
+        stream do |publish|
+          publish.(query(q: 'elsewhere'))
+          loads.pop
+          publish.(item)
+        end
+
+        expect(rendered).to eq([params])
+        expect(sse.scripts.size).to eq(1)
+      end
+
+      it 'does so on reconnect too' do
+        sse.signals['page_query'] = 'q=elsewhere'
+        stream { |_| nil }
+
+        expect(rendered).to be_empty
+        expect(sse.scripts.size).to eq(1)
+      end
+    end
+
+    describe 'on reconnect' do
+      def first_render(page_query)
+        sse.signals['page_query'] = page_query
+        stream { |_| nil }
+        rendered.first
+      end
+
+      it "starts from the browser's filters" do
+        expect(first_render('q=tea&tags[]=x')).to eq({ id: '1', account: 7, q: 'tea', tags: ['x'] })
+      end
+
+      it 'starts without filters once they were all cleared' do
+        expect(first_render('')).to eq({ id: '1', account: 7 })
+      end
+
+      it 'ignores params that are not filters' do
+        expect(first_render('q=tea&account=8&id=2')).to eq({ id: '1', account: 7, q: 'tea' })
+      end
+
+      [
+        ['an invalid value', 'q=tea&from=nope'],
+        ['too many bytes', "q=#{'a' * Sidereal::Query::MAX_BYTES}"],
+        ['a malformed escape', 'q=%zz'],
+        ['invalid UTF-8', 'q=%ff'],
+        ['conflicting keys', 'q=a&q[]=b'],
+        ['something other than a String', { 'q' => 'tea' }]
+      ].each do |name, value|
+        it "ignores #{name}" do
+          expect(first_render(value)).to eq(params)
+        end
+      end
+    end
+
+    it 'ignores filters from the browser in a stream without an id, or for a page without filters' do
+      sse.signals['page_query'] = 'q=tea'
+      stream(id: nil) { |_| nil }
+      expect(rendered).to eq([params])
+
+      plain = Class.new(Sidereal::Page) { path '/plain' }
+      expect { Sidereal::Page::PageContext.new(sse, ctx, plain, params: {}, id: 'tab1') }.not_to raise_error
+    end
+
+    context 'with loads that take a while' do
+      let(:gated) { true }
+
+      it 'renders once more for a burst of queries, with the last one' do
+        stream do |publish|
+          publish.(*%w[t te tea].map { |q| query(q:) })
+          gate << :go
+        end
+
+        expect(rendered.map { |params| params[:q] }).to eq(%w[old tea])
+        expect(urls).to eq(['/app/shops/1/search?account=7&q=tea'])
+      end
+
+      it "loads again when a query the app rendered arrives, so older results don't replace it" do
+        stream do |publish|
+          publish.(query(q: 'tea', rendered: true))
+          task = Async::Task.current
+          task.yield until gate.waiting_count.positive?
+          gate << :go
+          expect(loads.pop[:q]).to eq('tea')
+        end
+
+        expect(rendered.map { |params| params[:q] }).to eq(['tea'])
+        expect(urls.size).to eq(1)
+      end
+    end
+
+    it 'updates the filters, signal and URL without rendering a query the app rendered' do
+      stream do |publish|
+        Async::Task.current.sleep(0.01) # let the first render finish
+        publish.(query(q: 'tea', rendered: true))
+        Async::Task.current.sleep(0.01)
+        expect(rendered.size).to eq(1)
+        expect(urls.size).to eq(1)
+        expect(sse.patched_signals).to eq([{ 'page_query' => 'q=tea' }])
+        publish.(item)
+      end
+
+      expect(rendered.map { |params| params[:q] }).to eq(%w[old tea])
+    end
+
+    context 'when the page handles its query' do
+      before do
+        page_class.on(page_class.query_class) { |query| browser.patch_elements "#{query.payload.q}=#{params[:q]}" }
+      end
+
+      it 'runs the handler instead of a reload, with the new filters' do
+        stream { |publish| publish.(query(q: 'tea')) }
+
+        expect(rendered).to eq([params, 'tea=tea'])
+        expect(urls.size).to eq(1)
+      end
+
+      it 'runs it only for the last query in a burst' do
+        stream { |publish| publish.(*%w[t te tea].map { |q| query(q:) }) }
+
+        expect(rendered.grep(String)).to eq(['tea=tea'])
+      end
+
+      it "doesn't run it for a query the app rendered, or for another stream" do
+        stream { |publish| publish.(query(q: 'tea', stream: 'tab2'), query(q: 'tea', rendered: true)) }
+
+        expect(rendered.grep(String)).to be_empty
+      end
+    end
+  end
+
+  describe '.resolve_query' do
+    let(:page_class) do
+      Class.new(Sidereal::Page) do
+        path '/shops/:id'
+        query_schema do
+          attribute :account, Sidereal::Types::Integer
+          filter? :q, String
+          filter? :size, Sidereal::Types::Integer
+        end
+      end
+    end
+
+    it 'takes the filters from the browser, and the rest from the params' do
+      result = page_class.resolve_query({ id: '1', account: 7, q: 'old' }, { 'id' => '2', 'account' => '8', 'size' => '3', 'x' => 'y' })
+
+      expect(result).to be_valid
+      expect(result.value.to_h.compact).to eq({ id: '1', account: 7, size: 3 })
+    end
+
+    it 'reports invalid filters by name' do
+      expect(page_class.resolve_query({ id: '1', account: 7 }, { 'size' => 'big' }).errors.keys).to eq([:size])
+    end
+  end
+
+  describe '.path_for' do
+    def page(path) = Class.new(Sidereal::Page) { path path; query_schema { filter? :q, String } }
+
+    it 'encodes each segment and value, so parsing it gives the same params' do
+      params = { id: '/evil.com?a#b', q: %q("</script> é) }
+      path = page('/:id/items').path_for(params)
+
+      expect(path).to match(%r{\A/%2Fevil\.com%3Fa%23b/items\?q=[^<"/]+\z})
+      expect(page('/').path_for({})).to eq('/')
+      expect(page('items').path_for({})).to eq('/items')
+      expect(page('/:id/items').parse_params('id' => Rack::Utils.unescape_path(path.split('/')[1]), **Rack::Utils.parse_nested_query(path.split('?')[1])).value)
+        .to eq(params)
     end
   end
 

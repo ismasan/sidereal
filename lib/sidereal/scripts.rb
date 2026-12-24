@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'json'
+
 module Sidereal
   # JavaScript the framework sends to pages, through Datastar's +execute_script+.
   module Scripts
@@ -18,5 +20,33 @@ module Sidereal
         location.reload();
       })
     JS
+
+    # A function of a form's id prefix and an object of messages by field. It
+    # sets each field's error text and its wrapper's +errors+ class, or clears
+    # both for a blank message. It skips fields the form didn't render.
+    FIELD_ERRORS = <<~JS.gsub(/\s*\n\s*/, ' ').strip
+      ((form, errors) => {
+        for (const [field, message] of Object.entries(errors)) {
+          const text = document.getElementById(`${form}-${field}-errors`);
+          if (text) text.textContent = message;
+          document.getElementById(`${form}-${field}-wrapper`)?.classList.toggle('errors', message !== '');
+        }
+      })
+    JS
+
+    # Functions of a path on this origin. Prepending the origin keeps a path
+    # that starts with +//+ from naming another host.
+    REPLACE_URL = "((path) => history.replaceState(history.state, '', location.origin + path + location.hash))"
+    NAVIGATE = '((path) => location.replace(location.origin + path))'
+
+    # A script that calls +function+ with +args+ as JSON. Every +<+ is escaped,
+    # so an argument can't close the +<script>+ tag it's sent in.
+    #
+    # @param function [String] a JavaScript function expression
+    # @param args [Array<Object>]
+    # @return [String]
+    def self.call(function, *args)
+      "#{function}(#{args.map { |arg| JSON.generate(arg, script_safe: true).gsub('<', '\u003c') }.join(', ')})"
+    end
   end
 end

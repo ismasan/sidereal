@@ -3,9 +3,12 @@
 require 'set'
 require 'openssl'
 require 'securerandom'
+require 'uri'
+require 'rack/utils'
 require 'async/queue'
 require_relative 'components/base_component'
 require_relative 'components/system_notify'
+require_relative 'scripts'
 
 module Sidereal
   class Page < Components::BaseComponent
@@ -37,13 +40,15 @@ module Sidereal
     # session or not. The browser's reconnects keep it. It's +nil+ for a stream
     # that isn't live.
     #
+    # +page_channels+ are the {#channel_names} alone.
+    #
     # +live+ is whether the page takes live updates, which is whether it named
     # any channels. A stream that isn't live only follows the page's assets
     # for live reload, and never renders the page: what's in the browser may
     # have been rendered from more than the page's params, as a route that
     # renders a page itself can.
-    Stream = Data.define(:page_class, :params, :channels, :live, :id) do
-      def initialize(page_class:, params:, channels:, live: true, id: nil) = super
+    Stream = Data.define(:page_class, :params, :channels, :live, :id, :page_channels) do
+      def initialize(page_class:, params:, channels:, live: true, id: nil, page_channels: nil) = super
     end
 
     # What {.stream_token} signs. A token whose data doesn't match it
@@ -82,24 +87,50 @@ module Sidereal
     SESSION_DIGEST_PREFIX = "sidereal.session\0"
 
     # Reaction run for a message whose class has no handler of its own but
-    # whose +correlation_type+ the page reacts to: reload the page from the
-    # params its stream token was signed with, and morph it into the browser.
+    # whose +correlation_type+ the page reacts to: reload the page from its
+    # current params, and morph it into the browser.
     DEFAULT_HANDLER = proc do |_evt|
-      browser.patch_elements load(params)
+      reload
     end
 
+    # The signal that holds a live page's current filters, urlencoded in one
+    # String, once a {Query} has changed them. The browser sends it when its
+    # stream reconnects, which starts from the params in the stream's token.
+    QUERY_SIGNAL = 'page_query'
+
     class PageContext
+      # Holds the page's current params: +params+, with the filters in the
+      # browser's {QUERY_SIGNAL}, if any, until a {Query} changes them.
+      #
       # @param params [Hash] the page's params, decoded by {Page.query_schema}
       #   from its stream token
       # @param live [Boolean] whether the page takes live updates, so may be
       #   rendered again. See {Stream}
-      def initialize(sse, ctx, page, params:, live: true)
+      # @param id [String, nil] the stream's id. Without one, it takes no queries
+      # @param channel_names [Array<String>, nil] the {Page#channel_names} the
+      #   stream was opened with
+      def initialize(sse, ctx, page, params:, live: true, id: nil, channel_names: nil)
         @live = live
         @context = ctx
         @browser = sse
         @params = params
         @page_key = sse.signals['page_key']
         @page = page
+        @id = id
+        @channel_names = channel_names
+        @query = @settled = nil # the last query applied, and the last the browser was told of
+        @sequence = nil
+        @version = @checked = 0 # of the filters, and the last whose channels were checked
+        @renders_elsewhere = 0
+        @navigated = nil
+        restore_filters(sse.signals[QUERY_SIGNAL])
+      end
+
+      # Render the page from its current params, unless it isn't live.
+      #
+      # @return [void]
+      def render
+        reload if @live
       end
 
       # Live reload: bring the browser's asset tags up to date, and with
@@ -139,10 +170,20 @@ module Sidereal
       # more render once it finishes, however long the burst, and a lone
       # reload renders as soon as it arrives.
       #
+      # A message of the page's {Page.query_class} with this stream's id
+      # replaces the page's filters as soon as it arrives, so every later
+      # render uses them. One with a lower {Query::SEQUENCE_KEY} than the last
+      # is ignored. It then counts as a reload, or runs the page's handler for
+      # it, unless a newer query has arrived. A query the app has rendered
+      # ({Query::RENDERED_KEY}) does neither, and a reload that was loading
+      # when it arrived loads again. The browser's URL and {QUERY_SIGNAL}
+      # follow the last query.
+      #
       # Exceptions raised by a reaction propagate from here, as they do from
       # {#react}.
       #
       # @param channel [#start] a pubsub channel
+      # @yield before the first reaction, once the channel is being read
       # @return [void]
       def run(channel)
         Sync do |task|
@@ -150,7 +191,12 @@ module Sidereal
           latest_reload = 0
           reader = task.async do
             channel.start do |evt, _channel|
-              if @page.reactions[evt.class]
+              if evt.class == @page.query_class
+                next unless apply_query(evt)
+
+                handled = evt.metadata[Query::RENDERED_KEY] || @page.reactions[evt.class]
+                pending << [evt, handled ? nil : latest_reload += 1]
+              elsif @page.reactions[evt.class]
                 pending << [evt, nil]
               elsif @page.reloads_on?(evt)
                 pending << [evt, latest_reload += 1]
@@ -161,10 +207,15 @@ module Sidereal
           end
 
           begin
-            while (evt, reload = pending.pop)
-              next if reload && reload != latest_reload
-
-              react(evt)
+            yield if block_given?
+            while (evt, number = pending.pop)
+              if number
+                reload if number == latest_reload
+              elsif evt.class == @page.query_class
+                answer_query(evt)
+              else
+                react(evt)
+              end
             end
           ensure
             reader.stop
@@ -177,6 +228,109 @@ module Sidereal
       def load(params)
         @page.load(params, context)
       end
+
+      # Load the page from its current params and patch it in. Loading can wait
+      # on IO, and a query can arrive meanwhile. If the app has rendered that
+      # query, the page just loaded would replace its results with older ones,
+      # so load again.
+      def reload
+        loop do
+          version, query, renders = @version, @query, @renders_elsewhere
+          return if @navigated == version
+
+          page = load(params)
+          next if renders != @renders_elsewhere
+
+          if version != @checked
+            unless same_channels?(page)
+              next if version != @version
+
+              @navigated = version
+              return browser.execute_script(Scripts.call(Scripts::NAVIGATE, page_path))
+            end
+            @checked = version
+          end
+
+          browser.patch_elements page
+          next if renders != @renders_elsewhere
+
+          return settle(query)
+        end
+      end
+
+      # Whether +page+ still names the channels this stream subscribed to.
+      # Filters can change them, and only a new stream token can follow.
+      def same_channels?(page)
+        @channel_names.nil? || Array(page.channel_names).sort == @channel_names.sort
+      end
+
+      # Take the filters from +query+, unless it's for another stream or older
+      # than the last one. Everything else in it is ignored: the other params
+      # stay as the stream's token has them.
+      #
+      # @return [Boolean] whether it was applied
+      def apply_query(query)
+        return false unless @id && query.metadata[Query::STREAM_KEY] == @id
+
+        sequence = query.metadata[Query::SEQUENCE_KEY]
+        if sequence.is_a?(Integer)
+          return false if @sequence && sequence < @sequence
+
+          @sequence = sequence
+        end
+        replace_filters(query)
+        @query = query
+        @renders_elsewhere += 1 if query.metadata[Query::RENDERED_KEY]
+        true
+      end
+
+      # Run the page's handler for +query+, unless the app rendered it.
+      # Skipped once a newer query has arrived, which has its own turn.
+      def answer_query(query)
+        return unless query.equal?(@query)
+
+        react(query) unless query.metadata[Query::RENDERED_KEY]
+        settle(query)
+      end
+
+      # Make the browser's URL and {QUERY_SIGNAL} match +query+, and clear the
+      # errors of the form that sent it. Skipped if a newer query has arrived.
+      def settle(query)
+        return if query.nil? || query.equal?(@settled) || !query.equal?(@query)
+
+        @settled = query
+        filters = @page.encode_params(params).slice(*@page.query_class.filter_names.map(&:to_s))
+        browser.patch_signals(QUERY_SIGNAL => Rack::Utils.build_nested_query(filters))
+        scripts = [Scripts.call(Scripts::REPLACE_URL, page_path)]
+        if (form = query.metadata[Query::FORM_KEY])
+          blanks = @page.query_class.filter_names.to_h { |name| [name, ''] }
+          scripts.unshift(Scripts.call(Scripts::FIELD_ERRORS, form, blanks))
+        end
+        browser.execute_script(scripts.join('; '))
+      end
+
+      # The filters the browser held when its stream reconnected. They aren't
+      # signed, so they're checked as a query's are, and ignored if invalid.
+      def restore_filters(encoded)
+        return unless @id && @page.query_class
+        return unless encoded.is_a?(String) && encoded.bytesize <= Query::MAX_BYTES
+
+        filters = Rack::Utils.parse_nested_query(encoded)
+        return unless Rack::Utils.unescape(encoded).valid_encoding?
+
+        payload = @page.resolve_query(params, filters)
+        replace_filters(@page.query_class.new(payload: payload.value)) if payload.valid?
+      rescue Rack::BadRequest
+        nil
+      end
+
+      def replace_filters(query)
+        filters = @page.query_class.filter_names
+        @params = params.except(*filters).merge(@page.query_params(query).slice(*filters))
+        @version += 1
+      end
+
+      def page_path = context.url(@page.path_for(params), false)
 
       attr_reader :browser, :context, :params, :page_key
     end
@@ -217,7 +371,8 @@ module Sidereal
     # page would then sign.
     #
     # The answer is fixed when the page first renders: reactions that
-    # re-render it, and the browser's reconnects, keep the same stream. The
+    # re-render it, and the browser's reconnects, keep the same stream. Only a
+    # {Query} whose filters change the answer loads the page again, for a new one. The
     # default is +['system']+, where messages go that no channel resolver
     # routes elsewhere, so a page can add its own with +super + [...]+.
     #
@@ -385,6 +540,43 @@ module Sidereal
         end
       end
 
+      # Decode +filters+ from a browser into a payload of {.query_class}, along
+      # with the page's other params, which come from +params+. Anything in
+      # +filters+ that isn't a filter is ignored, and a filter it leaves out has
+      # no value.
+      #
+      # @param params [Hash{Symbol => Object}] the page's params, decoded
+      # @param filters [Hash{String => Object}] as a form carries them
+      # @return [Plumb::Result] +#value+ is the payload when +#valid?+;
+      #   +#errors+ a +{filter => message}+ Hash otherwise
+      def resolve_query(params, filters)
+        names = query_class.filter_names.map(&:to_s)
+        fields = encode_params(params).except(*names).merge(filters.slice(*names))
+        query_codec.resolve(query_class.type, fields.transform_keys(&:to_sym))
+      end
+
+      # The mirror of {.parse_params}, for a page with a {.query_class}.
+      #
+      # @param params [Hash{Symbol => Object}] decoded params
+      # @return [Hash{String => Object}] as a URL or a form carries them
+      def encode_params(params)
+        query_codec.encode_payload(query_class.new(payload: params)).value
+      end
+
+      # The path and query string that load the page with +params+, for a page
+      # with a {.query_class}. Each value is encoded, so it can't add a segment.
+      #
+      # @param params [Hash{Symbol => Object}] decoded params
+      # @return [String]
+      def path_for(params)
+        query = encode_params(params)
+        segments = Router.split_path(path).map do |segment|
+          segment.start_with?(':') ? URI.encode_uri_component(query.delete(segment.delete_prefix(':')).to_s) : segment
+        end
+        filled = "/#{segments.join('/')}"
+        query.empty? ? filled : "#{filled}?#{Rack::Utils.build_nested_query(query)}"
+      end
+
       # {.query_schema} compiled through +Plumb::Codec::Forms+: takes the
       # String-valued params of a request or of the +params+ signal, with
       # Symbol or String keys, and returns them typed and filtered.
@@ -502,7 +694,7 @@ module Sidereal
         channels = stream_channels(data['channels'], session:, id:)
         return if channels.empty?
 
-        Stream.new(page_class:, params: params.value, channels:, live:, id:)
+        Stream.new(page_class:, params: params.value, channels:, live:, id:, page_channels: data['channels'])
       end
 
       # The channels a stream subscribes to: the page's +channels+, the
@@ -589,12 +781,14 @@ module Sidereal
       # @param params [Hash] the page's params, decoded by {.query_schema}
       # @param ctx [Sidereal::App] the request's app instance
       # @param live [Boolean] whether the page takes live updates. See {Stream}
+      # @param id [String, nil] the stream's id, which it takes queries for
+      # @param channel_names [Array<String>, nil] the page's {#channel_names}
+      #   when it was first rendered
       # @return [void]
-      def stream(channel, sse, params, ctx, live: true)
-        sse.patch_elements load(params, ctx) if live
-        page_context = PageContext.new(sse, ctx, self, params:, live:)
+      def stream(channel, sse, params, ctx, live: true, id: nil, channel_names: nil)
+        page_context = PageContext.new(sse, ctx, self, params:, live:, id:, channel_names:)
         page_context.sync_assets(rerender: false) if Assets::LiveReload.enabled?
-        page_context.run(channel)
+        page_context.run(channel) { page_context.render }
       end
 
       # Handlers keyed by message class, matched on the exact class of an

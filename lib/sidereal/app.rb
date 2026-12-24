@@ -457,7 +457,10 @@ module Sidereal
 
       datastar.stream do |sse|
         Console.info 'client connect'
-        stream.page_class.stream(channel, sse, stream.params, self, live: stream.live)
+        stream.page_class.stream(
+          channel, sse, stream.params, self,
+          live: stream.live, id: stream.id, channel_names: stream.page_channels
+        )
       end
     end
 

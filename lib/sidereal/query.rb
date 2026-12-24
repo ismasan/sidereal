@@ -15,6 +15,24 @@ module Sidereal
     # Metadata key {Filters#filter} marks an attribute's type with.
     FILTER_KEY = :_sidereal_filter
 
+    # The most bytes a query's filters can take, urlencoded. The browser sends
+    # them back in the URL its page's stream reconnects to.
+    MAX_BYTES = 2048
+
+    # Metadata keys of a query sent to a page's stream. See {Page::PageContext#run}.
+    #
+    # The id of the only {Page::Stream} the query is for.
+    STREAM_KEY = :query_stream
+    # An Integer that grows with each query a tab sends, to tell an older query
+    # that arrives late.
+    SEQUENCE_KEY = :query_sequence
+    # The id prefix of the form that sent it, which its error elements' ids
+    # start with.
+    FORM_KEY = :query_form
+    # +true+ when the app has already sent the browser the query's results, so
+    # the stream only updates the filters it holds.
+    RENDERED_KEY = :query_rendered
+
     # What a query's payload block has on top of +attribute+ and +attribute?+.
     module Filters
       # +filter :q, String+ is +attribute :q, String+, with its type marked as
