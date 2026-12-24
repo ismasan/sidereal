@@ -34,6 +34,17 @@ module Sidereal
       })
     JS
 
+    # A script that shows +errors+ in a form, and clears its other +fields+'.
+    #
+    # @param form [#to_s] the form's id prefix
+    # @param fields [Array<Symbol>] the names of all its fields
+    # @param errors [Hash{Symbol => String, Array<String>}] messages by field
+    # @return [String]
+    def self.field_errors(form, fields, errors = {})
+      messages = errors.to_h { |field, error| [field.to_sym, Array(error).join(', ')] }
+      call(FIELD_ERRORS, form.to_s.scrub, fields.to_h { |field| [field, ''] }.merge(messages))
+    end
+
     # Functions of a path on this origin. Prepending the origin keeps a path
     # that starts with +//+ from naming another host.
     REPLACE_URL = "((path) => history.replaceState(history.state, '', location.origin + path + location.hash))"

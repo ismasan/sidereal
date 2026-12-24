@@ -16,6 +16,7 @@ module Sidereal
     extend Deps
 
     HANDLE_METHOD_PREFIX = '__handle_'
+    QUERY_METHOD_PREFIX = '__query_'
 
     # Installed by {.handle} when called without a block: dispatches the
     # validated command to the async store and returns +200+.
@@ -74,6 +75,7 @@ module Sidereal
         handled_commands.each do |type, klass|
           subclass.handled_commands[type] = klass
         end
+        subclass.handled_queries.merge!(handled_queries)
       end
 
       # Registry of command classes this app exposes to the web via
@@ -85,6 +87,15 @@ module Sidereal
       # @return [Hash{String => Class<Sidereal::Message>}] type string → command class
       def handled_commands
         @handled_commands ||= {}
+      end
+
+      # The page queries this app takes at a page's {Page::UPDATES_PATH}, by
+      # type, with the method that answers each, or +nil+ for the default.
+      # Populated by {.page} and {.query}. Each subclass gets its own copy.
+      #
+      # @return [Hash{String => Symbol, nil}]
+      def handled_queries
+        @handled_queries ||= {}
       end
 
       # This app's form serializer, compiled over {.handled_commands} — the
@@ -168,6 +179,9 @@ module Sidereal
         layout ||= self.layout
 
         Sidereal::Page.register(page_class)
+        if (query_class = page_class.query_class) && !handled_queries.key?(query_class.type)
+          query(query_class)
+        end
         get(page_class.path) do
           page_params = page_class.parse_params(params)
           halt 400, 'Bad Request' unless page_params.valid?
@@ -415,6 +429,43 @@ module Sidereal
         forms_codec.recompile!
         self
       end
+
+      # Answer the queries that change a page's filters (see
+      # {Page.query_schema}). {.page} registers the default for a page with
+      # filters: publish the query to the stream of the page that sent it, which
+      # renders the page, and respond +204+.
+      #
+      # With a block, the block answers in the response to the form's own
+      # request, and the page's stream only takes in the new filters:
+      #
+      #   query SearchPage::Query do |query|
+      #     browser.patch_elements ProductList.new(Product.search(query.payload.q))
+      #   end
+      #
+      # The block runs in the app instance, as {.handle}'s do. {#load_page}
+      # loads the whole page for the query. The query is published once the
+      # block returns, which is before the browser gets its patches. If the
+      # block calls +reject+ or +halt+, or raises, it isn't published, and the
+      # page keeps the filters it had.
+      #
+      # A query is never stored, and {.before_command} doesn't run for it.
+      #
+      # @param query_classes [Array<Class<Sidereal::Query>>] pages' query classes
+      # @yieldparam query [Sidereal::Query] with all the page's params, decoded
+      # @return [self]
+      # @raise [ArgumentError] without a query class
+      def query(*query_classes, &block)
+        unless query_classes.any? && query_classes.all? { |klass| klass.is_a?(Class) && klass < Query }
+          raise ArgumentError, "expected a page's Query classes, but got #{query_classes.inspect}"
+        end
+
+        query_classes.each do |query_class|
+          method_name = :"#{QUERY_METHOD_PREFIX}#{query_class.type}" if block
+          handled_queries[query_class.type] = method_name
+          private define_method(method_name, &block) if block
+        end
+        self
+      end
     end
 
     # A page's live updates. The token is the one the layout signed into the
@@ -427,6 +478,80 @@ module Sidereal
       else
         reload_stale_page
       end
+    end
+
+    # A page's form sends its filters here, to change those its stream renders
+    # with. The token names the page and the stream, and holds the page's other
+    # params, so the browser can only send filters. Invalid ones get the errors
+    # shown in the form, and none of them apply. See {.query}.
+    post "#{Sidereal::Page::UPDATES_PATH}/:token/query" do |token:|
+      stream = Sidereal::Page.resolve_stream(token, self)
+      next reload_stale_page unless stream
+
+      page_class = stream.page_class
+      query_class = page_class.query_class
+      halt 404, 'unknown query' unless stream.id && query_class && self.class.handled_queries.key?(query_class.type)
+
+      catch(:reject) do
+        @__query_class = query_class
+        result = page_class.resolve_query(stream.params, request.POST)
+        reject(result.errors) unless result.valid?
+
+        query = query_class.new(payload: result.value, metadata: query_metadata(stream))
+        filters = page_class.encode_filters(page_class.query_params(query))
+        halt 413, 'query too large' if filters.bytesize > Query::MAX_BYTES
+        halt 400, 'Bad Request' unless Rack::Utils.unescape(filters).valid_encoding?
+
+        handle_query(query, stream)
+      end
+    end
+
+    private def query_metadata(stream)
+      {
+        Sidereal::Page::SESSION_DIGEST_KEY => Sidereal::Page.session_digest(self),
+        Query::STREAM_KEY => stream.id,
+        Query::SEQUENCE_KEY => Integer(query_header(Query::SEQUENCE_HEADER), 10, exception: false),
+        Query::FORM_KEY => query_form
+      }.compact
+    end
+
+    # The id prefix of the form that sent the query, or +nil+ if it isn't one
+    # a form can have.
+    private def query_form = query_header(Query::FORM_HEADER)[/\A[\w-]{1,200}\z/]
+
+    private def query_header(name)
+      request.get_header("HTTP_#{name.upcase.tr('-', '_')}").to_s.dup.force_encoding(Encoding::UTF_8).scrub
+    end
+
+    # Run the app's handler for +query+, if it has one, and publish the query
+    # to the stream of the page that sent it.
+    private def handle_query(query, stream)
+      channel = Sidereal::Page.stream_channel_for(stream.id, session: Sidereal::Page.session_digest(self))
+      unless (method_name = self.class.handled_queries[query.class.type])
+        pubsub.publish(channel, query)
+        halt 204
+      end
+
+      # What the handler dispatches carries the query's session, not its delivery.
+      session = query.metadata.slice(Sidereal::Page::SESSION_DIGEST_KEY)
+      @__current_msg = query.with(metadata: session)
+      response = send(method_name, query)
+      pubsub.publish(channel, query.with_metadata(Query::RENDERED_KEY => true))
+      response
+    end
+
+    # Load the page +query+ is for, with the query's filters, for a {.query}
+    # block that patches the whole page:
+    #
+    #   query SearchPage::Query do |query|
+    #     browser.patch_elements load_page(query)
+    #   end
+    #
+    # @param query [Sidereal::Query]
+    # @return [Sidereal::Page]
+    private def load_page(query)
+      page_class = Sidereal::Page.for_query(query)
+      page_class.load(page_class.query_params(query), self)
     end
 
     # Reloads the page, at most once every 10 seconds per tab: a token that
@@ -590,16 +715,17 @@ module Sidereal
       cmd
     end
 
-    # Reject the current command: stream field-level validation errors back
-    # to the browser via SSE and stop handling it.
+    # Reject the current command or query: stream field-level validation errors
+    # back to the browser via SSE and stop handling it.
     #
-    # For each error, patches the matching error-message element and adds
-    # an +errors+ CSS class to the field wrapper. Expects the form to use
-    # the {Components::Command} component, which generates the matching
-    # element IDs from the command's +_cid+ value.
+    # For each error, sets the text of the matching error-message element and
+    # adds an +errors+ CSS class to the field wrapper. Clears both for the
+    # form's other fields. Expects the form to use the {Components::Command}
+    # component, which generates the matching element IDs from the command's
+    # +_cid+ value.
     #
-    # Called automatically for invalid commands. Inside a +handle+ block it
-    # halts the block: nothing after the +reject+ runs, and the error stream
+    # Called automatically for invalid commands and queries. Inside a +handle+
+    # or +query+ block it halts the block: nothing after the +reject+ runs, and the error stream
     # is the response.
     #
     # @param errors [Hash{Symbol => String}] field name to error message pairs
@@ -612,16 +738,15 @@ module Sidereal
     #     browser.patch_elements OrderConfirmation.new(cmd.payload)
     #   end
     private def reject(errors)
-      cid = datastar.request.params['command']['_cid']
-      response = datastar.stream(heartbeat: false) do |sse|
-        errors.each do |field, error|
-          field_id = [cid, field].join('-')
-          sse.patch_elements Components::Command::ErrorMessages.new(field_id, error)
-          wrapper_id = [field_id, 'wrapper'].join('-')
-          sse.execute_script %(document.getElementById("#{wrapper_id}").classList.add('errors'))
-        end
+      if @__query_class
+        form = query_form
+        fields = @__query_class.filter_names
+      else
+        command = request.params['command']
+        form = command['_cid']
+        fields = self.class.handled_commands[command['type']].payload_attribute_names
       end
-      throw :reject, response
+      throw :reject, datastar.execute_script(Scripts.field_errors(form, fields, errors))
     end
   end
 end

@@ -33,6 +33,11 @@ module Sidereal
     # the stream only updates the filters it holds.
     RENDERED_KEY = :query_rendered
 
+    # The request headers a form sends its {FORM_KEY} and {SEQUENCE_KEY} in.
+    # They're not form fields, which could clash with a filter's name.
+    FORM_HEADER = 'Sidereal-Query-Form'
+    SEQUENCE_HEADER = 'Sidereal-Query-Sequence'
+
     # What a query's payload block has on top of +attribute+ and +attribute?+.
     module Filters
       # +filter :q, String+ is +attribute :q, String+, with its type marked as

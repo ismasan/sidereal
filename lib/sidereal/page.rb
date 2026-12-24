@@ -299,12 +299,10 @@ module Sidereal
         return if query.nil? || query.equal?(@settled) || !query.equal?(@query)
 
         @settled = query
-        filters = @page.encode_params(params).slice(*@page.query_class.filter_names.map(&:to_s))
-        browser.patch_signals(QUERY_SIGNAL => Rack::Utils.build_nested_query(filters))
+        browser.patch_signals(QUERY_SIGNAL => @page.encode_filters(params))
         scripts = [Scripts.call(Scripts::REPLACE_URL, page_path)]
         if (form = query.metadata[Query::FORM_KEY])
-          blanks = @page.query_class.filter_names.to_h { |name| [name, ''] }
-          scripts.unshift(Scripts.call(Scripts::FIELD_ERRORS, form, blanks))
+          scripts.unshift(Scripts.field_errors(form, @page.query_class.filter_names))
         end
         browser.execute_script(scripts.join('; '))
       end
@@ -563,6 +561,15 @@ module Sidereal
         query_codec.encode_payload(query_class.new(payload: params)).value
       end
 
+      # The filters in +params+, urlencoded in one String, as the page's
+      # {QUERY_SIGNAL} holds them.
+      #
+      # @param params [Hash{Symbol => Object}] decoded params
+      # @return [String]
+      def encode_filters(params)
+        Rack::Utils.build_nested_query(encode_params(params).slice(*query_class.filter_names.map(&:to_s)))
+      end
+
       # The path and query string that load the page with +params+, for a page
       # with a {.query_class}. Each value is encoded, so it can't add a segment.
       #
@@ -605,6 +612,12 @@ module Sidereal
       end
 
       def page_key = self.path || self.name
+
+      # The page in {.registry} that +query+ is for.
+      #
+      # @param query [Query]
+      # @return [Class<Page>, nil]
+      def for_query(query) = registry.each_value.find { |page| page.query_class == query.class }
 
       # @param klass [Class<Page>]
       # @return [self]
