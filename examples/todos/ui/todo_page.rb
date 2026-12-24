@@ -3,9 +3,21 @@
 class TodoPage < Sidereal::Page
   path '/'
 
-  # Re-render the page when a todo is added
+  # What the form in the page can change. The page's live updates use the
+  # current values, and the URL follows them.
+  query_schema do
+    filter? :q, String
+    filter :show, Sidereal::Types::String.options(%w[all open done]).default('all')
+  end
+
+  # Without this, a new filter would re-render the whole page, and empty the feed.
+  on Query do |_query|
+    browser.patch_elements TodoList.new(TodoPage.search(params))
+  end
+
+  # Re-render the list when a todo is added
   on AddTodo do |_evt|
-    browser.patch_elements TodoList.new(TODOS.values)
+    browser.patch_elements TodoList.new(TodoPage.search(params))
   end
 
   on Notify do |cmd|
@@ -13,11 +25,18 @@ class TodoPage < Sidereal::Page
   end
 
   on RemoveTodo do |_evt|
-    browser.patch_elements TodoList.new(TODOS.values)
+    browser.patch_elements TodoList.new(TodoPage.search(params))
   end
 
-  def self.load(_params, _ctx)
-    new(todos: TODOS.values.dup)
+  def self.load(params, _ctx)
+    new(todos: search(params))
+  end
+
+  def self.search(params)
+    TODOS.values.select do |todo|
+      (params[:show] == 'all' || todo.done == (params[:show] == 'done')) &&
+        todo.title.downcase.include?(params[:q].to_s.downcase)
+    end
   end
 
   class ActivityItem < Sidereal::Components::BaseComponent
@@ -66,8 +85,8 @@ class TodoPage < Sidereal::Page
           end
         else
           div(class: 'empty-state') do
-            p { 'No todos yet.' }
-            p { 'Add one above to get started.' }
+            p { 'No todos to show.' }
+            p { 'Add one above, or change the filters.' }
           end
         end
       end
@@ -86,6 +105,10 @@ class TodoPage < Sidereal::Page
 
       div(class: 'columns') do
         main(id: 'col-main', class: 'col-main') do
+          query on: %w[input change], class: 'filter-form' do |f|
+            f.text_field :q, placeholder: 'Search', aria_label: 'Search', autocomplete: 'off'
+            f.select_field :show, [%w[All all], %w[Open open], %w[Done done]], aria_label: 'Show'
+          end
           render TodoList.new(@todos)
         end
 

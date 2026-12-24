@@ -82,6 +82,20 @@
   align-self: stretch;
 }
 
+/* ── Filter form ───────────────────────────── */
+
+.filter-form {
+  display: flex;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+}
+
+.filter-form > * + * { margin-top: 0; }
+
+.filter-form .command-field { margin-bottom: 0; }
+.filter-form .command-field:first-child { flex: 1 1 0%; min-width: 0; }
+.filter-form input[type="text"] { width: 100%; }
+
 /* ── Notification ──────────────────────────── */
 
 .notification:empty {
