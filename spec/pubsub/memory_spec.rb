@@ -129,6 +129,17 @@ RSpec.describe Sidereal::PubSub::Memory do
     end
   end
 
+  describe 'private channels' do
+    it 'delivers to a subscription to the exact name, not to wildcards' do
+      evt = PubSubMsg.new
+      publishes = [['sidereal.sessions.abc', evt]]
+
+      expect(collect_from('>', publishes)).to be_empty
+      expect(collect_from('sidereal.sessions.*', publishes)).to be_empty
+      expect(collect_from(['>', 'sidereal.sessions.abc'], publishes)).to eq([evt])
+    end
+  end
+
   describe 'exact + wildcard coexistence' do
     it 'delivers to both exact and wildcard subscribers' do
       evt = PubSubMsg.new

@@ -829,9 +829,11 @@ Channel names are dot-separated tokens (e.g. `campaigns.abc-123.donations.xyz-99
 | `campaigns.*` | `campaigns.abc-123`, `campaigns.xyz-999` — one non-empty segment, nothing deeper |
 | `campaigns.*.donations.*` | `campaigns.abc.donations.xyz` only — `*` always matches exactly one segment |
 | `campaigns.>` | any channel starting with `campaigns.` (one or more segments) |
-| `>` | everything published |
+| `>` | everything published, except private channels |
 
 `*` may appear anywhere; `>` must be the trailing token. Published channel names must be concrete — wildcards in `publish` are rejected. Empty segments (`campaigns..x`) are rejected on both sides.
+
+Wildcards never match private channels, those under `sidereal.sessions.` and `sidereal.streams.`, which carry what's meant for one user. So a page on `>` doesn't get other sessions' notifications. Only a subscription to a private channel's exact name receives it.
 
 This lets pages scope their SSE stream to just what they need. Use an exact channel for a single-entity detail page, and a wildcard for a list or dashboard that should refresh on any change under a prefix:
 
@@ -2129,7 +2131,7 @@ Sidereal.config.component!('sidereal.pubsub', ['sidereal.elector']) do
 end
 ```
 
-- A store must respond to `#append(message)`. A pubsub to `#start(task)`, `#subscribe(*patterns)` and `#publish`. `#subscribe` returns one channel fed by every pattern, which gets a message matching several of them once, and stops them all on `#stop`. An elector to `#start(task)`, `#on_promote`, `#on_demote` and `#leader?`.
+- A store must respond to `#append(message)`. A pubsub to `#start(task)`, `#subscribe(*patterns)` and `#publish`. `#subscribe` returns one channel fed by every pattern, which gets a message matching several of them once, and stops them all on `#stop`. If it matches wildcards itself, it must keep them from matching [private channels](#channel-name-syntax), as `Sidereal::PubSub::Pattern.compile` does. An elector to `#start(task)`, `#on_promote`, `#on_demote` and `#leader?`.
 - Implementing a component replaces its hooks along with how it's built, so a pubsub, elector or scheduler you implement brings its own `start` hook, as above.
 - A dispatcher must respond to `#start(task)` and `#stop`, and be able to start again after stopping. Implement `sidereal.dispatcher` with hooks that call them. It stays deferred, so the runner starts it:
 

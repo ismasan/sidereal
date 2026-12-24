@@ -9,9 +9,20 @@ module Sidereal
     #   `>` matches one or more non-empty segments; must be the trailing token
     #       ("donations.>" matches "donations.111" and "donations.222.created")
     #
+    # Neither matches a channel under {PRIVATE_PREFIXES}: only a subscription
+    # to its exact name does.
+    #
     # All methods are pure — call them as +Pattern.wildcard?(name)+ etc.
     module Pattern
       SEGMENT_SEPARATOR = '.'
+
+      # Prefixes of the channels that carry what's meant for one browser
+      # session, or one page stream.
+      PRIVATE_PREFIXES = %w[sidereal.sessions sidereal.streams].freeze
+
+      # Fails to match at the start of a private channel's name.
+      NOT_PRIVATE = "(?!#{Regexp.union(PRIVATE_PREFIXES.map { |prefix| "#{prefix}#{SEGMENT_SEPARATOR}" }).source})"
+      private_constant :NOT_PRIVATE
 
       # @param name [String]
       # @return [Boolean]
@@ -19,7 +30,8 @@ module Sidereal
         name.split(SEGMENT_SEPARATOR, -1).any? { |seg| seg == '*' || seg == '>' }
       end
 
-      # Compile a subscription pattern into an anchored Regexp.
+      # Compile a subscription pattern into an anchored Regexp. With a
+      # wildcard in it, it matches no channel under {PRIVATE_PREFIXES}.
       # @param pattern [String]
       # @return [Regexp]
       def self.compile(pattern)
@@ -30,7 +42,8 @@ module Sidereal
           else Regexp.escape(seg)
           end
         end
-        Regexp.new('\A' + parts.join('\.') + '\z')
+        guard = wildcard?(pattern) ? NOT_PRIVATE : ''
+        Regexp.new('\A' + guard + parts.join('\.') + '\z')
       end
 
       # @param pattern [String]
