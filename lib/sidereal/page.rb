@@ -226,8 +226,11 @@ module Sidereal
 
       private
 
+      # The form that sent the filters is only of interest until they've been
+      # shown: from then on, what's in any form is the user's.
       def load(params)
-        @page.load_for(params, context, form: @query && @query.metadata[Query::FORM_KEY])
+        form = @query.metadata[Query::FORM_KEY] unless @query.equal?(@settled)
+        @page.load_for(params, context, form:)
       end
 
       # Load the page from its current params and patch it in. Loading can wait
@@ -401,7 +404,7 @@ module Sidereal
     private def session = context.session
 
     # The params a page was loaded with, and the id prefix of the query form
-    # that last changed its filters, or +nil+ if none has.
+    # that has just changed its filters, or +nil+ if they haven't changed.
     CurrentQuery = Data.define(:params, :form)
 
     # What {.load_for} loaded the page with, for its query forms. +nil+ for a

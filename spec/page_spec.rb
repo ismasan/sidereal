@@ -1398,12 +1398,16 @@ RSpec.describe Sidereal::Page do
       expect(sse.scripts.first).to include(%q[("search-cmd", {"q":"","from":"","tags":""}, 4)])
     end
 
-    it 'tells each page it loads its params, and the form that sent the filters' do
-      stream { |publish| publish.(query(q: 'tea', form: 'search-query'), item) }
+    it 'tells each page it loads its params, and the form that sent the filters until they are shown' do
+      stream do |publish|
+        publish.(query(q: 'tea', form: 'search-query'))
+        loads.pop
+        publish.(item)
+      end
 
-      pages = sse.patches.map { |patch| patch[:component].current_query }
-      expect(pages.first.to_h).to eq({ params:, form: nil })
-      expect(pages.last.to_h).to eq({ params: { id: '1', account: 7, q: 'tea' }, form: 'search-query' })
+      changed = { id: '1', account: 7, q: 'tea' }
+      expect(sse.patches.map { |patch| patch[:component].current_query.to_h })
+        .to eq([{ params:, form: nil }, { params: changed, form: 'search-query' }, { params: changed, form: nil }])
     end
 
     it "keeps a form's id from closing the script tag or its string" do

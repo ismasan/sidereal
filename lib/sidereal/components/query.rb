@@ -18,9 +18,9 @@ module Sidereal
     # takes no live updates, submitting it loads the page with the new filters.
     #
     # A page patched in while someone types would put back the value they last
-    # sent. So the form's fields, and their errors, stay as the browser has them
-    # unless another form was the last to change the filters. That isn't
-    # possible with a +<textarea>+, so there's no helper for one.
+    # sent. So the form's fields, and their errors, stay as the browser has them,
+    # except when the page is patched because another form changed the filters.
+    # That isn't possible with a +<textarea>+, so there's no helper for one.
     #
     # Rendered via the +query+ helper in {BaseComponent}.
     #
