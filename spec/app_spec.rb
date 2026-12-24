@@ -259,6 +259,7 @@ RSpec.describe 'Sidereal::App.page' do
 
   describe 'updates stream' do
     def session_channel = a_string_matching(/\Asidereal\.sessions\.\h{32}\z/)
+    def stream_channel = a_string_matching(/\Asidereal\.sessions\.\h{32}\.\h{32}\z/)
 
     before do
       allow(Sidereal).to receive(:pubsub).and_return(fake_pubsub)
@@ -276,7 +277,7 @@ RSpec.describe 'Sidereal::App.page' do
       expect(url).to start_with('/_updates/')
       expect(last_response.status).to eq(200)
       expect(last_response.headers['content-type']).to include('text/event-stream')
-      expect(subscribed).to match([['accounts.12', 'users.ada', session_channel]])
+      expect(subscribed).to match([['accounts.12', 'users.ada', session_channel, stream_channel]])
     end
 
     context 'with a session cookie coded as JSON' do
@@ -289,7 +290,7 @@ RSpec.describe 'Sidereal::App.page' do
 
         get url
 
-        expect(subscribed).to match([['accounts.12', 'users.ada', session_channel]])
+        expect(subscribed).to match([['accounts.12', 'users.ada', session_channel, stream_channel]])
       end
     end
 
@@ -299,7 +300,7 @@ RSpec.describe 'Sidereal::App.page' do
 
       get url
 
-      expect(subscribed).to match([['accounts.12', session_channel]])
+      expect(subscribed).to match([['accounts.12', session_channel, stream_channel]])
     end
 
     it 'reloads the page without subscribing when the session has changed since it rendered' do
@@ -325,7 +326,7 @@ RSpec.describe 'Sidereal::App.page' do
       get url
 
       expect(last_response.headers['content-type']).to include('text/event-stream')
-      expect(subscribed).to eq([['accounts.12', 'users.ada']])
+      expect(subscribed).to match([['accounts.12', 'users.ada', a_string_matching(/\Asidereal\.streams\.\h{32}\z/)]])
     end
 
     it 'reloads the page without subscribing for a token it did not sign' do

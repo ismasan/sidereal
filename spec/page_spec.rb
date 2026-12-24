@@ -333,6 +333,9 @@ RSpec.describe Sidereal::Page do
       Struct.new(:request).new(Rack::Request.new(env))
     end
 
+    # The channel of a stream without a session.
+    def own_channel = a_string_matching(/\Asidereal\.streams\.\h{32}\z/)
+
     def session_with_id(id) = double(:session, id: Rack::Session::SessionId.new(id))
 
     # Rebuild the components with live reload on, and the same signer.
@@ -349,14 +352,17 @@ RSpec.describe Sidereal::Page do
       Sidereal::Page.register(page_class)
     end
 
-    it "resolves a token to the page class, its decoded params, the channels the instance named and the session's channel" do
+    it "resolves a token to the page class, its decoded params, the channels the instance named, and the session's and stream's channels" do
       ctx = context_with(session: session_with_id('s1'))
       token = described_class.stream_token(page_class.new(account_id: 'a9'), { id: '42' }, ctx)
 
-      expect(described_class.resolve_stream(token, ctx)).to eq(
+      stream = described_class.resolve_stream(token, ctx)
+
+      expect(stream.id).to match(/\A\h{32}\z/)
+      expect(stream).to eq(
         Sidereal::Page::Stream.new(
-          page_class:, params: { id: 42 },
-          channels: ['orders.>', 'accounts.a9', described_class.session_channel(ctx)]
+          page_class:, params: { id: 42 }, id: stream.id,
+          channels: ['orders.>', 'accounts.a9', described_class.session_channel(ctx), "#{described_class.session_channel(ctx)}.#{stream.id}"]
         )
       )
       expect(described_class.session_channel(ctx)).to match(/\Asidereal\.sessions\.\h{32}\z/)
@@ -367,7 +373,29 @@ RSpec.describe Sidereal::Page do
       ctx = context_with
       token = described_class.stream_token(page_class.new, { id: '42' }, ctx)
 
-      expect(described_class.resolve_stream(token, ctx).channels).to eq(['orders.>', 'accounts.a1', Sidereal::Assets::CHANNEL])
+      expect(described_class.resolve_stream(token, ctx).channels).to match(['orders.>', 'accounts.a1', own_channel, Sidereal::Assets::CHANNEL])
+    end
+
+    it 'gives each render a stream of its own, which reconnects keep' do
+      [context_with, context_with(session: session_with_id('s1'))].each do |ctx|
+        first, second = Array.new(2) { described_class.stream_token(page_class.new, { id: '42' }, ctx) }
+
+        expect(described_class.resolve_stream(first, ctx)).to eq(described_class.resolve_stream(first, ctx))
+        only_first = described_class.resolve_stream(first, ctx).channels - described_class.resolve_stream(second, ctx).channels
+        stream = described_class.resolve_stream(first, ctx)
+        expect(only_first).to eq([described_class.stream_channel_for(stream.id, session: described_class.session_digest(ctx))])
+      end
+    end
+
+    it "streams a token without a stream id, as from before a deploy, without the stream's own channel" do
+      token = Sidereal.signer.generate(
+        { 'page' => '/orders/:id', 'params' => { 'id' => '1' }, 'channels' => ['orders.1'], 'session' => nil },
+        purpose: Sidereal::Page::STREAM_PURPOSE
+      )
+
+      stream = described_class.resolve_stream(token, context_with)
+      expect(stream.channels).to eq(['orders.1'])
+      expect(stream.id).to be_nil
     end
 
     it "names a session's channel from its digest, as messages carry it" do
@@ -382,7 +410,7 @@ RSpec.describe Sidereal::Page do
     it 'subscribes to no session channel without a session' do
       token = described_class.stream_token(page_class.new(account_id: 'a9'), { id: '42' }, context_with)
 
-      expect(described_class.resolve_stream(token, context_with).channels).to eq(['orders.>', 'accounts.a9'])
+      expect(described_class.resolve_stream(token, context_with).channels).to match(['orders.>', 'accounts.a9', own_channel])
       expect(described_class.session_channel(context_with)).to be_nil
     end
 
@@ -409,7 +437,7 @@ RSpec.describe Sidereal::Page do
       Sidereal::Page.register(single)
       token = described_class.stream_token(single.new, {}, context_with)
 
-      expect(described_class.resolve_stream(token, context_with).channels).to eq(['orders.1'])
+      expect(described_class.resolve_stream(token, context_with).channels).to match(['orders.1', own_channel])
     end
 
     it 'signs no stream for a page whose channels are nil or empty' do
@@ -438,6 +466,7 @@ RSpec.describe Sidereal::Page do
         stream = described_class.resolve_stream(token, ctx)
         expect(stream.channels).to eq([Sidereal::Assets::CHANNEL])
         expect(stream.live).to be(false)
+        expect(stream.id).to be_nil
       end
     end
 
@@ -503,9 +532,9 @@ RSpec.describe Sidereal::Page do
     it "streams a token from a session to a request with none, as from a browser that refuses cookies, without the session's channel" do
       token = described_class.stream_token(page_class.new(account_id: 'a9'), { id: '42' }, context_with(session: session_with_id('s1')))
 
-      expect(described_class.resolve_stream(token, context_with).channels).to eq(['orders.>', 'accounts.a9'])
+      expect(described_class.resolve_stream(token, context_with).channels).to match(['orders.>', 'accounts.a9', own_channel])
       expect(described_class.resolve_stream(token, context_with(session: { 'user' => 'ada' })).channels)
-        .to eq(['orders.>', 'accounts.a9'])
+        .to match(['orders.>', 'accounts.a9', own_channel])
     end
 
     it 'rejects a token from no session in a request with one' do
@@ -583,7 +612,8 @@ RSpec.describe Sidereal::Page do
         valid.merge('channels' => []),
         valid.merge('page' => ['/orders/:id']),
         valid.merge('params' => 'id=1'),
-        valid.merge('params' => [1])
+        valid.merge('params' => [1]),
+        valid.merge('stream' => 1)
       ].each do |data|
         token = signer.generate(data, purpose: Sidereal::Page::STREAM_PURPOSE)
         expect(described_class.resolve_stream(token, context_with, signer:)).to be_nil, "accepted #{data.inspect}"

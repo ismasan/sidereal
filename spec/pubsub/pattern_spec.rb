@@ -49,7 +49,7 @@ RSpec.describe Sidereal::PubSub::Pattern do
     end
 
     it 'matches no private channel with a wildcard, however specific' do
-      private_channels = [Sidereal::Page.session_channel_for('abc'), 'sidereal.sessions.abc.s1', 'sidereal.streams.s1']
+      private_channels = [Sidereal::Page.session_channel_for('abc'), Sidereal::Page.stream_channel_for('s1', session: 'abc'), Sidereal::Page.stream_channel_for('s1')]
       patterns = %w[> sidereal.> sidereal.*.> *.*.* *.*.*.* sidereal.sessions.> sidereal.sessions.* sidereal.sessions.abc.* sidereal.streams.*]
 
       patterns.product(private_channels).each do |pattern, channel|

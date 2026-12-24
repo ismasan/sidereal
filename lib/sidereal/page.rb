@@ -2,6 +2,7 @@
 
 require 'set'
 require 'openssl'
+require 'securerandom'
 require 'async/queue'
 require_relative 'components/base_component'
 require_relative 'components/system_notify'
@@ -28,16 +29,21 @@ module Sidereal
     STREAM_PURPOSE = 'sidereal.page_stream'
 
     # A verified stream token: the page to stream, its decoded params, and
-    # the channel patterns to subscribe to: the page's {#channel_names}, and
-    # its session's {.session_channel}. See {.resolve_stream}.
+    # the channel patterns to subscribe to: the page's {#channel_names}, its
+    # session's {.session_channel}, and its own {.stream_channel_for}. See
+    # {.resolve_stream}.
+    #
+    # +id+ tells the stream of one render of a page from any other, in the same
+    # session or not. The browser's reconnects keep it. It's +nil+ for a stream
+    # that isn't live.
     #
     # +live+ is whether the page takes live updates, which is whether it named
     # any channels. A stream that isn't live only follows the page's assets
     # for live reload, and never renders the page: what's in the browser may
     # have been rendered from more than the page's params, as a route that
     # renders a page itself can.
-    Stream = Data.define(:page_class, :params, :channels, :live) do
-      def initialize(page_class:, params:, channels:, live: true) = super
+    Stream = Data.define(:page_class, :params, :channels, :live, :id) do
+      def initialize(page_class:, params:, channels:, live: true, id: nil) = super
     end
 
     # What {.stream_token} signs. A token whose data doesn't match it
@@ -46,7 +52,8 @@ module Sidereal
       'page' => Types::String,
       'params' => Types::Hash,
       'channels' => Types::Array[Types::ChannelPattern],
-      'session' => Types::String.nullable
+      'session' => Types::String.nullable,
+      'stream?' => Types::String
     ]
 
     # Every page stream in a session also subscribes to that session's
@@ -54,6 +61,9 @@ module Sidereal
     # Sidereal publishes to. It carries what's meant for one user only, such
     # as the notifications for a command that failed. See {.session_channel}.
     SESSION_CHANNEL_PREFIX = 'sidereal.sessions'
+
+    # What {.stream_channel_for} starts with for a stream without a session.
+    STREAM_CHANNEL_PREFIX = 'sidereal.streams'
 
     # The metadata key {App} stamps a command sent from a browser with: its
     # session's {.session_digest}, which names the session without giving
@@ -88,7 +98,6 @@ module Sidereal
         @context = ctx
         @browser = sse
         @params = params
-        @page_id = sse.signals['page_id']
         @page_key = sse.signals['page_key']
         @page = page
       end
@@ -169,7 +178,7 @@ module Sidereal
         @page.load(params, context)
       end
 
-      attr_reader :browser, :context, :params, :page_key, :page_id
+      attr_reader :browser, :context, :params, :page_key
     end
 
     private def page_key = self.class.page_key
@@ -414,14 +423,15 @@ module Sidereal
 
       # Sign +page+'s live updates stream into a token for its URL,
       # +/_updates/<token>+: the page's key, the +params+ it was rendered
-      # with, its {#channel_names}, and a digest of the session it was rendered
-      # in. {.resolve_stream} turns it back into a {Stream}.
+      # with, its {#channel_names}, a digest of the session it was rendered
+      # in, and a new id for the stream. {.resolve_stream} turns it back into
+      # a {Stream}.
       #
       # A session that has no id yet is given one, by storing {SESSION_KEY}
       # in it, so the stream has a {.session_channel}. A page that names no
       # channels only gets a stream for live reload, which follows its
-      # assets, not its session: its token is the same in every session,
-      # and doesn't start one.
+      # assets, not its session: its token has no stream id, is the same
+      # in every session, and doesn't start one.
       #
       # Only the params the page's {.query_schema} declares are signed.
       # Returns +nil+, for no stream, when the page names no channels and
@@ -439,21 +449,19 @@ module Sidereal
         return unless registry[page_class.page_key].equal?(page_class)
 
         channels = Array(page.channel_names)
-        return if stream_channels(channels, nil).empty?
+        return if stream_channels(channels).empty?
 
         channels.each { |pattern| PubSub::Pattern.validate_subscription!(pattern) }
         decoded = page_class.parse_params(params)
         return unless decoded.valid?
 
         signed_params = params.to_h.select { |key, _| decoded.value.key?(key.to_sym) }
-        session = if channels.any?
+        data = { 'page' => page_class.page_key, 'params' => signed_params, 'channels' => channels, 'session' => nil }
+        if channels.any?
           start_session(ctx)
-          session_digest(ctx)
+          data.merge!('session' => session_digest(ctx), 'stream' => SecureRandom.hex(16))
         end
-        signer.generate(
-          { 'page' => page_class.page_key, 'params' => signed_params, 'channels' => channels, 'session' => session },
-          purpose: STREAM_PURPOSE
-        )
+        signer.generate(data, purpose: STREAM_PURPOSE)
       end
 
       # The {Stream} +token+ stands for, or +nil+ unless it was signed with
@@ -461,9 +469,9 @@ module Sidereal
       # {.registry} whose params still decode. A session that has since
       # been renewed, or a token from before the secret changed, gets +nil+.
       # The stream's channels are the page's, and the session's
-      # {.session_channel} when it has one, plus {Assets::CHANNEL} when live
-      # reload is on. A page that named no channels gets only
-      # {Assets::CHANNEL}, and +nil+ once live reload is off.
+      # {.session_channel} when it has one, and its own {.stream_channel_for},
+      # plus {Assets::CHANNEL} when live reload is on. A page that named no
+      # channels gets only {Assets::CHANNEL}, and +nil+ once live reload is off.
       #
       # A request with no session at all, as from a browser that refuses
       # cookies, gets the page's channels without a session channel, rather
@@ -489,23 +497,29 @@ module Sidereal
         params = page_class.parse_params(data['params'])
         return unless params.valid?
 
-        channels = stream_channels(data['channels'], session)
+        live = data['channels'].any?
+        id = data['stream'] if live
+        channels = stream_channels(data['channels'], session:, id:)
         return if channels.empty?
 
-        Stream.new(page_class:, params: params.value, channels:, live: data['channels'].any?)
+        Stream.new(page_class:, params: params.value, channels:, live:, id:)
       end
 
       # The channels a stream subscribes to: the page's +channels+, the
-      # channel of the +session+ digest when the page named any, and
-      # {Assets::CHANNEL} while live reload is on. A page that names no
+      # channels of the +session+ digest and of the stream when the page named
+      # any, and {Assets::CHANNEL} while live reload is on. A page that names no
       # channels takes no live updates, so with live reload it only follows
       # its assets, not its session.
       #
       # @param channels [Array<String>] the page's {#channel_names}
       # @param session [String, nil] a {.session_digest}
+      # @param id [String, nil] the stream's id
       # @return [Array<String>]
-      private def stream_channels(channels, session)
-        channels += [session_channel_for(session)] if session && channels.any?
+      private def stream_channels(channels, session: nil, id: nil)
+        if channels.any?
+          channels += [session_channel_for(session)] if session
+          channels += [stream_channel_for(id, session:)] if id
+        end
         channels += [Assets::CHANNEL] if Assets::LiveReload.enabled?
         channels
       end
@@ -526,6 +540,18 @@ module Sidereal
       # @param digest [String]
       # @return [String]
       def session_channel_for(digest) = "#{SESSION_CHANNEL_PREFIX}.#{digest}"
+
+      # The private channel of one page stream, under its session's channel
+      # when it has a session. It carries what's meant for one browser tab.
+      #
+      # @param id [String] a {Stream}'s id
+      # @param session [String, nil] the {.session_digest} of the request the
+      #   stream was opened with
+      # @return [String]
+      def stream_channel_for(id, session: nil)
+        prefix = session ? session_channel_for(session) : STREAM_CHANNEL_PREFIX
+        "#{prefix}.#{id}"
+      end
 
       # A digest of the session id +ctx+ carries, or +nil+ without one, or
       # when +rack.session+ is a plain Hash with no id. Rack assigns a session

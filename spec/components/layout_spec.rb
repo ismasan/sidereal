@@ -72,7 +72,7 @@ RSpec.describe Sidereal::Components::Layout do
       html = render_layout
 
       stream = Sidereal::Page.resolve_stream(stream_token(html), context)
-      expect(stream).to eq(Sidereal::Page::Stream.new(page_class:, params: {}, channels: ['system']))
+      expect(stream).to eq(Sidereal::Page::Stream.new(page_class:, params: {}, id: stream.id, channels: ['system', "sidereal.streams.#{stream.id}"]))
     end
 
     it 'signs the channels the page instance names, and only the params its schema declares' do
