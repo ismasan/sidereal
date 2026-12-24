@@ -1,6 +1,6 @@
 ---
 name: sidereal-ui
-description: Build this Sidereal app's UI out of Phlex pages and components that carry their own behaviour. Use to add a form and handle the command it sends, to give a page or component its own stylesheet, script or file, to install a component in the App, or to test a page's or component's command handlers with Sidereal::Testing::Harness. Also use when a handler never runs, or a stylesheet isn't linked. These are UI components under web/ui/, not the config-tree components that `dep` injects (see the sidereal-components skill).
+description: Build this Sidereal app's UI out of Phlex pages and components that carry their own behaviour. Use to add a form and handle the command it sends, to add search, sorting or filters to a page, to give a page or component its own stylesheet, script or file, to install a component in the App, or to test a page's or component's command handlers with Sidereal::Testing::Harness. Also use when a handler never runs, or a stylesheet isn't linked. These are UI components under web/ui/, not the config-tree components that `dep` injects (see the sidereal-components skill).
 ---
 
 # Pages and components that carry their own behaviour
@@ -63,6 +63,37 @@ end
 - A UI-only command, such as selecting something, can be defined inside the component that handles it: `Chat::SelectThread = Sidereal::Message.define('chat.select_thread') { ... }`. It's still a command the App accepts.
 - If two installed components handle the same command, the last one installed wins.
 
+## Filters: search, sort, tabs
+
+For a page's filters use a query form, not a command. Declare them in the page's `query_schema`, and render the form anywhere inside the page:
+
+```ruby
+class UI::ProductsPage < Sidereal::Page
+  path '/shops/:shop_id/products'
+  query_schema do
+    filter? :q, String
+    filter :sort, Types::String.default('name')
+  end
+
+  def self.load(params, _ctx) = new(Product.search(params[:shop_id], q: params[:q], sort: params[:sort]))
+  def initialize(products) = @products = products
+
+  def view_template
+    query on: %w[input change] do |f|
+      f.text_field :q
+      f.select_field :sort, %w[name price]
+    end
+    render ProductList.new(@products)
+  end
+end
+```
+
+- The page reloads with the new filters, and so do its later live updates. The URL follows them. There's nothing to add to `web/app.rb`.
+- `load` must authorize every `filter`: the browser can change them without going through the page's `GET`. Declare anything checked in a `before` hook with `attribute` instead.
+- A query replaces all the page's filters, so a form that leaves one out clears it.
+- Make a filter `.nullable` if its input can be blank and it isn't a String.
+- To patch part of the page instead, add `on Query do |query| ... end` after `query_schema`, and use `params`. Keep the form outside the component it patches: a query form raises outside a page's render.
+
 ## A component's own stylesheets, scripts and files
 
 ```ruby
@@ -119,3 +150,4 @@ end
 - Assets on components: https://ismasan.github.io/sidereal/#components-and-pages-own-assets
 - Pages, `on`, channels and causal reactivity: https://ismasan.github.io/sidereal/#pages
 - Command forms: https://ismasan.github.io/sidereal/#command-forms
+- Search, sorting and filters: https://ismasan.github.io/sidereal/#page-queries

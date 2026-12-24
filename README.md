@@ -625,7 +625,7 @@ end
   ```
 - Each path segment is in the schema as a `String` unless you declare it. A page with no `query_schema` still gets one from its segments (`Types::Hash[id: String]`), or an empty one.
 - If the params fail the schema, the GET responds `400 Bad Request` and `load` isn't called. A blank `?from=` fails a `Types::Date`, so make a field `.nullable` if a form can submit it empty.
-- The same schema decodes the `params` signal on every SSE connect and reaction, so `params` in an `on` block is typed too. If signal params fail it, the page is neither rendered nor subscribed.
+- The page's live updates use the same decoded params, which are signed into its stream's URL, so `params` in an `on` block is typed too. A page's form can change the ones declared as filters: see [Page queries](#page-queries).
 - A custom type needs an encoder registered on `Plumb::Codec::Forms` before the page is defined (see [Serialization](#serialization)).
 
 ### Pages with nothing to show
@@ -653,7 +653,7 @@ Inside an `on` block, you have access to:
 
 - `browser` -- the SSE stream for pushing updates
 - `load(params)` -- re-instantiate the page with current data
-- `params` -- the current page params from Datastar signals, decoded through the page's `query_schema`
+- `params` -- the page's params, decoded through its `query_schema`, with the current [filters](#page-queries)
 
 ```ruby
 on AddTodo do |evt|
@@ -790,6 +790,8 @@ The browser never names a channel. The layout signs the page's key, the params i
 The token is bound to the session the page rendered in, when the app has [sessions](#sessions): a token from another session is refused. A stream request with no session at all, as from a browser that refuses cookies, still gets the page's channels, but not the session's own channel, since it can't prove it's in that session. Rack only gives a session its id once something is stored in it, and changes it only when the session is renewed, so a login that writes to the session changes it. To cut off open tabs at logout, renew the session rather than only clearing it (`request.env['rack.session.options'][:renew] = true`). A refused token, like one signed with a secret that has since changed, gets the page reloaded, which renders a fresh one.
 
 Every page stream in a session also subscribes to that session's own channel, `sidereal.sessions.<session digest>`, on top of the page's channels. Sidereal publishes there what's meant for one user only: the [notifications](#failure-handling-retries-and-dead-lettering) for a command their browser sent. A command posted to `/commands` carries its session's digest in its metadata, under `:session_digest` (`Sidereal::Page::SESSION_DIGEST_KEY`), and so does every message correlated from it, however far down the chain. `Sidereal::Page.session_channel_for(digest)` turns it into the channel. The digest names the session without giving its id away, so it's safe to store with the messages, and an app can use it to tell which session a message came from, for example in per-session reports. So when a command fails, the toast shows in that user's open pages, and nobody else's. To give every visitor a session channel, the layout stores a key in a session that has no id yet, which sets the session cookie. Without session middleware there's no session channel, and notifications go to the command's own channel instead. A page with no channels of its own opens no stream, so it shows no notifications either.
+
+A page stream also has a channel of its own, for one browser tab: `sidereal.sessions.<session digest>.<stream id>`, or `sidereal.streams.<stream id>` without a session. It carries the tab's [queries](#page-queries).
 
 Channels are fixed when the page first renders: reactions that re-render it, and the browser's reconnects, keep the same stream until the page reloads. A page streams only when its class is the one an app mounted with `page`, wherever it renders, so the stream can find it again.
 
@@ -963,6 +965,106 @@ end
 Blocks can nest, and the innermost machine is the one checked. Forms rendered outside any `with_machine` aren't checked. The machine can be any object that responds to `to_machine_config` with a configuration, which answers `handled_commands` and `available_commands` with sets of command classes: a `Sourced::Machine` instance, or a read-only `Sourced::Machine::Configuration` built from stored paths with `MyMachine.configuration(paths)`, which lets a listing check each record's forms without loading its history.
 
 The current machine is kept in `Thread.current`, which Ruby scopes to the current fiber, so concurrent requests under Falcon never see each other's machine. It's restored when the block or render ends, even if it raises. A child fiber started during a render, such as an `Async` task or an external `Enumerator`, doesn't inherit it, so forms rendered there aren't checked.
+
+### Page queries
+
+A page's filters, such as a search box or a sort order, can change after it loads. Declare them with `filter` in the block form of `query_schema`, and render a form for them with `query`:
+
+```ruby
+class SearchPage < Sidereal::Page
+  path '/shops/:id/search'
+
+  query_schema do
+    attribute :account_id, Types::UUID::V4             # fixed once the page loads
+    filter? :q, String                                 # filters can change
+    filter? :from, Types::Date.nullable
+    filter :sort, Types::String.default('name')
+  end
+
+  on ProductAdded   # reloads with the current filters
+
+  def self.load(params, _ctx)
+    new(products: Product.search(params[:id], q: params[:q], from: params[:from], sort: params[:sort]))
+  end
+
+  def initialize(products:) = @products = products
+
+  def view_template
+    query on: %w[input change] do |f|
+      f.text_field :q
+      f.date_field :from
+      f.select_field :sort, %w[name price]
+    end
+    render ProductList.new(@products)
+  end
+end
+```
+
+Submitting the form sends a query to the page's own stream, which calls `load` with the new filters and patches the page. From then on, every live update uses them. The filters belong to one browser tab. The URL follows them, so refreshing and sharing the page work, while Back leaves the page instead of stepping through past filters. A tab whose stream reconnects keeps its filters.
+
+- `attribute` and `attribute?` declare params as the other forms of `query_schema` do. The browser can't change them, or the path's segments, after the page loads.
+- `filter` and `filter?` take the same arguments. A default only applies to a required `filter`, and only when the param is missing, not blank.
+- A blank input is sent as an empty string, which is invalid for most types other than `String`. Make a filter `.nullable` if its input can be blank.
+- A page with filters needs an encoder on `Plumb::Codec::JSON` as well as on `Plumb::Codec::Forms` for any custom type in its `query_schema`, since queries travel over PubSub (see [Serialization](#serialization)).
+
+#### The query form
+
+`query` takes attributes for the `<form>`, and these options:
+
+| Option | |
+|---|---|
+| `on:` | Events that send the filters, besides `submit`: `'input'`, `'change'`, or several |
+| `debounce:` | How long a pause in typing to wait for after an `input` event, in milliseconds. Defaults to 250. `0` doesn't wait |
+| `key:` | Tells apart several query forms on a page |
+
+It's filled in with the current filters. It has the field helpers of a [command form](#command-forms), except `text_area` and `file_field`, and shows errors the same way. If any filter is invalid, none of them apply, and the page keeps the ones it had.
+
+- **A query replaces all the page's filters.** A form that leaves one out clears it, so a form with only a button clears them all:
+
+  ```ruby
+  query(key: 'clear') { button(type: :submit) { 'Clear' } }
+  ```
+- Its fields keep what the user has typed while the page re-renders, until another form changes the filters.
+- An unchecked `check_box` leaves an optional filter without a value, and sends `false` for a required one.
+- It's a plain `GET` form for the page underneath. Without JavaScript, or on a page with no channels, submitting it loads the page with the new filters. An invalid one then gets a `400`.
+- It can only be rendered inside its page, at any depth. Elsewhere, such as in a component patched on its own from an `on` block, it raises. Keep it outside the components you patch that way.
+
+#### Handling a query
+
+By default the page reloads. To patch only part of it, react to the page's `Query`, which `query_schema` defines, so declare the reaction after it. `params` already has the new filters:
+
+```ruby
+on Query do |query|
+  browser.patch_elements ProductList.new(Product.search(params[:id], q: params[:q]))
+end
+```
+
+Queries that arrive during a render are combined, so only the last one is handled next.
+
+An app can answer a query in the response to the form's own request instead:
+
+```ruby
+class ShopApp < Sidereal::App
+  page SearchPage
+
+  query SearchPage::Query do |query|
+    browser.patch_elements ProductList.new(Product.search(query.payload.id, q: query.payload.q))
+  end
+end
+```
+
+The block runs in the app, with the helpers a `handle` block has, including `reject`. The page's stream takes in the new filters without rendering. `load_page(query)` loads the whole page for the query, for a block that patches all of it. Queries aren't stored, and `before_command` doesn't run for them.
+
+Start with the default or `on Query`. There, only the stream writes to the page, in order, and a slow `load` still shows results along the way as someone types. With an app block, each new request cancels the one before, so a slow one shows results only once typing pauses. An event that arrives while the block loads its data can also be missing from the page until its next update. Use a block when you need the response itself, or when measurements show the stream is too busy.
+
+If a filter changes what [`#channel_names`](#per-page-channels) returns, the browser loads the page again for a new stream. That check happens when the page reloads, so such a page should use the default.
+
+#### Security
+
+- **`load` must authorize every filter.** A `before` hook that checks a param of the page's `GET` doesn't see the filters a query changes. Declare a param you check there with `attribute`, which a query can't change.
+- **Filters end up in the URL**, so in the browser's history and in access logs. Don't use one for anything private.
+- **Without sessions, the stream's URL is the only credential.** Whoever has it can read the page's updates and change its filters, and it doesn't expire. Keep `/_updates` URLs out of your logs.
+- Each query is a cheap request that runs `load`. Renders are combined for one tab, not for one user, so limit the rate of `POST /_updates/*` in the app or its proxy if you need to. All of a page's filters together are limited to 2KB.
 
 ## Layout
 
@@ -2372,7 +2474,7 @@ Sidereal compiles a [codec](https://ismasan.github.io/plumb/#encoders-and-codecs
 |---|---|---|---|
 | `Sourced::Message::JSONCodec` | `Store::FileSystem` file bodies, `PubSub::Unix` frames | the **whole message**, envelope included | `Store#start` / `#append`, `PubSub#start` / `#publish` |
 | `Sidereal::FormsCodec` | `POST /commands` params, `<input value="...">` | the **payload alone**, every scalar a String | `App.handle` |
-| `Page.query_decoder` (`Plumb::Codec::Forms`) | page path and query params, the `params` signal | the page's **`query_schema`**, decode only | `Page.path` / `Page.query_schema` |
+| `Page.query_decoder` (`Plumb::Codec::Forms`) | page path and query params | the page's **`query_schema`**, decode only | `Page.path` / `Page.query_schema` |
 
 Both are built on [Plumb](https://github.com/ismasan/plumb)'s codecs — `Plumb::Codec::JSON` and `Plumb::Codec::Forms` — which rewrite a schema into a decoder/encoder pair by resolving an encoder for every leaf type.
 

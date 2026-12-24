@@ -596,7 +596,7 @@ module Sidereal
       end
 
       # {.query_schema} compiled through +Plumb::Codec::Forms+: takes the
-      # String-valued params of a request or of the +params+ signal, with
+      # String-valued params of a request or of a stream token, with
       # Symbol or String keys, and returns them typed and filtered.
       #
       # @return [Plumb::Composable]
