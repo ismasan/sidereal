@@ -448,7 +448,7 @@ RSpec.describe 'Sidereal::App.page, with a query' do
       reader.wait
     end
 
-    expect(socket.received).to match(/results for .*old.*results for .*tea.*page_query":"q=tea".*\("search-cmd", {"q":""}\).*replaceState/m)
+    expect(socket.received).to match(/results for .*old.*results for .*tea.*page_query":"q=tea".*\("search-cmd", {"q":""}, 1\).*replaceState/m)
   end
 
   describe 'sent by a form' do
@@ -486,7 +486,7 @@ RSpec.describe 'Sidereal::App.page, with a query' do
       post "#{url}/query", fields, 'HTTP_SIDEREAL_QUERY_FORM' => form, 'HTTP_SIDEREAL_QUERY_SEQUENCE' => sequence
     end
 
-    def shown_errors = JSON.parse(last_response.body[/"search-cmd", (\{.*?\})\)/, 1])
+    def shown_errors = JSON.parse(last_response.body[/"search-cmd", (\{.*?\}), 3\)/, 1])
 
     # Send the block's requests to +other+, as a new browser.
     def in_app(other)
@@ -1037,7 +1037,7 @@ RSpec.describe 'Sidereal::App.handle' do
     end
 
     # The message shown in each field, blank for a field whose error is cleared.
-    def shown_errors = JSON.parse(last_response.body[/"app_test_typed-cmd", (\{.*?\})\)/, 1])
+    def shown_errors = JSON.parse(last_response.body[/"app_test_typed-cmd", (\{.*?\}), null\)/, 1])
 
     def post_payload(payload)
       post '/commands', command: { type: 'app_test.typed', _cid: 'app_test_typed-cmd', payload: }

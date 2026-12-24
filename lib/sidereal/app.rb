@@ -510,7 +510,7 @@ module Sidereal
       {
         Sidereal::Page::SESSION_DIGEST_KEY => Sidereal::Page.session_digest(self),
         Query::STREAM_KEY => stream.id,
-        Query::SEQUENCE_KEY => Integer(query_header(Query::SEQUENCE_HEADER), 10, exception: false),
+        Query::SEQUENCE_KEY => query_sequence,
         Query::FORM_KEY => query_form
       }.compact
     end
@@ -518,6 +518,8 @@ module Sidereal
     # The id prefix of the form that sent the query, or +nil+ if it isn't one
     # a form can have.
     private def query_form = query_header(Query::FORM_HEADER)[/\A[\w-]{1,200}\z/]
+
+    private def query_sequence = Integer(query_header(Query::SEQUENCE_HEADER), 10, exception: false)
 
     private def query_header(name)
       request.get_header("HTTP_#{name.upcase.tr('-', '_')}").to_s.dup.force_encoding(Encoding::UTF_8).scrub
@@ -741,12 +743,13 @@ module Sidereal
       if @__query_class
         form = query_form
         fields = @__query_class.filter_names
+        sequence = query_sequence
       else
         command = request.params['command']
         form = command['_cid']
         fields = self.class.handled_commands[command['type']].payload_attribute_names
       end
-      throw :reject, datastar.execute_script(Scripts.field_errors(form, fields, errors))
+      throw :reject, datastar.execute_script(Scripts.field_errors(form, fields, errors, sequence:))
     end
   end
 end

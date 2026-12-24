@@ -303,7 +303,7 @@ module Sidereal
         browser.patch_signals(QUERY_SIGNAL => @page.encode_filters(params))
         scripts = [Scripts.call(Scripts::REPLACE_URL, page_path)]
         if (form = query.metadata[Query::FORM_KEY])
-          scripts.unshift(Scripts.field_errors(form, @page.query_class.filter_names))
+          scripts.unshift(Scripts.field_errors(form, @page.query_class.filter_names, sequence: query.metadata[Query::SEQUENCE_KEY]))
         end
         browser.execute_script(scripts.join('; '))
       end

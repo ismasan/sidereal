@@ -29,13 +29,15 @@ module Sidereal
       class ErrorMessages < Phlex::HTML
         # @param field_id [#to_s] the field's id prefix (errors id is derived from it)
         # @param errors [String, Array<String>] error message(s); joined with ", "
-        def initialize(field_id, errors = [])
+        # @param attrs [Hash] extra attributes for the +<span>+
+        def initialize(field_id, errors = [], **attrs)
+          @attrs = attrs
           @id = [field_id, 'errors'].join('-')
           @errors = Array(errors).join(', ')
         end
 
         def view_template
-          span(id: @id, class: 'command-field__errors') { @errors }
+          span(id: @id, class: 'command-field__errors', **@attrs) { @errors }
         end
       end
 
@@ -155,6 +157,11 @@ module Sidereal
       # @return [Hash]
       def preserve(_attribute) = {}
 
+      # {#preserve} for the error text of a field.
+      #
+      # @return [Hash]
+      def preserve_errors = {}
+
       # Whether an unchecked {#check_box} sends +"0"+, rather than nothing.
       #
       # @param name [Symbol, String]
@@ -183,10 +190,10 @@ module Sidereal
         field_id = @cid.sub(name)
 
         # [cid]-[name]-wrapper
-        div id: field_id.sub('wrapper').to_s, class: 'command-field' do
+        div id: field_id.sub('wrapper').to_s, class: 'command-field', **preserve('class') do
           yield field_id.to_s
           #[cid]-[name]-errors
-          render ErrorMessages.new(field_id)
+          render ErrorMessages.new(field_id, **preserve_errors)
         end
       end
 

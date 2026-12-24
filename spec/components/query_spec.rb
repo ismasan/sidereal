@@ -39,7 +39,8 @@ RSpec.describe Sidereal::Components::Query do
 
   def cid = "#{page_class.query_class.type.gsub(/[^\w-]/, '_')}-query"
 
-  def render(form: nil) = page_class.load_for(params, context, form:).call(context:)
+  # Rendered after another form changed the filters, unless told otherwise.
+  def render(form: 'other-form') = page_class.load_for(params, context, form:).call(context:)
 
   def inputs(html) = html.scan(/<(?:input|option|select)[^>]*>/)
 
@@ -72,12 +73,13 @@ RSpec.describe Sidereal::Components::Query do
     expect(form).not_to match(/ on=| key=/)
   end
 
-  it 'leaves its fields as the browser has them once it was the last to change the filters' do
-    preserved = inputs(render(form: cid)).grep(/data-preserve-attr/)
-
-    expect(preserved.map { |tag| tag[/data-preserve-attr="(\w+)"/, 1] }).to eq(%w[value value selected selected checked])
-    expect(render(form: 'other-form')).not_to include('data-preserve-attr')
-    expect(render).not_to include('data-preserve-attr')
+  it 'leaves its fields and errors as the browser has them, unless another form changed the filters' do
+    [render(form: nil), render(form: cid)].each do |html|
+      expect(inputs(html).filter_map { |tag| tag[/data-preserve-attr="(\w+)"/, 1] }).to eq(%w[value value selected selected checked])
+      expect(html.scan('class="command-field" data-preserve-attr="class"').size).to eq(4)
+      expect(html.scan('class="command-field__errors" data-ignore-morph').size).to eq(4)
+    end
+    expect(render(form: 'other-form')).not_to match(/data-preserve-attr|data-ignore-morph/)
   end
 
   context 'with a debounce' do

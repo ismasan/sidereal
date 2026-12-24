@@ -1387,7 +1387,7 @@ RSpec.describe Sidereal::Page do
     end
 
     it 'updates the signal and the URL, and clears the errors of the form' do
-      stream { |publish| publish.(query(q: 'a b&c', tags: %w[x y], form: 'search-cmd')) }
+      stream { |publish| publish.(query(q: 'a b&c', tags: %w[x y], form: 'search-cmd', sequence: 4)) }
 
       encoded = 'q=a+b%26c&tags%5B%5D=x&tags%5B%5D=y'
       expect(sse.patched_signals).to eq([{ 'page_query' => encoded }])
@@ -1395,7 +1395,7 @@ RSpec.describe Sidereal::Page do
       url = URI(urls.first)
       expect(url.path).to eq('/app/shops/1/search')
       expect(page_class.parse_params(Rack::Utils.parse_nested_query(url.query).merge('id' => '1')).value).to eq(rendered.last)
-      expect(sse.scripts.first).to include(%q[("search-cmd", {"q":"","from":"","tags":""})])
+      expect(sse.scripts.first).to include(%q[("search-cmd", {"q":"","from":"","tags":""}, 4)])
     end
 
     it 'tells each page it loads its params, and the form that sent the filters' do

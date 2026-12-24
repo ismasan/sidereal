@@ -23,12 +23,19 @@ module Sidereal
 
     # A function of a form's id prefix and an object of messages by field. It
     # sets each field's error text and its wrapper's +errors+ class, or clears
-    # both for a blank message. It skips fields the form didn't render.
+    # both for a blank message. It skips fields the form didn't render, and with
+    # a query's sequence number, those a newer query has set. Error text it sets
+    # stays when the page is patched, if the patch marks it to stay as well.
     FIELD_ERRORS = <<~JS.gsub(/\s*\n\s*/, ' ').strip
-      ((form, errors) => {
+      ((form, errors, sequence) => {
         for (const [field, message] of Object.entries(errors)) {
           const text = document.getElementById(`${form}-${field}-errors`);
-          if (text) text.textContent = message;
+          if (text) {
+            if (sequence !== null && text.querySequence > sequence) continue;
+            text.querySequence = sequence ?? undefined;
+            text.textContent = message;
+            if (message !== '') text.setAttribute('data-ignore-morph', '');
+          }
           document.getElementById(`${form}-${field}-wrapper`)?.classList.toggle('errors', message !== '');
         }
       })
@@ -39,10 +46,12 @@ module Sidereal
     # @param form [#to_s] the form's id prefix
     # @param fields [Array<Symbol>] the names of all its fields
     # @param errors [Hash{Symbol => String, Array<String>}] messages by field
+    # @param sequence [Integer, nil] the {Query::SEQUENCE_KEY} of the query
+    #   they're for
     # @return [String]
-    def self.field_errors(form, fields, errors = {})
+    def self.field_errors(form, fields, errors = {}, sequence: nil)
       messages = errors.to_h { |field, error| [field.to_sym, Array(error).join(', ')] }
-      call(FIELD_ERRORS, form.to_s.scrub, fields.to_h { |field| [field, ''] }.merge(messages))
+      call(FIELD_ERRORS, form.to_s.scrub, fields.to_h { |field| [field, ''] }.merge(messages), sequence)
     end
 
     # Functions of a path on this origin. Prepending the origin keeps a path

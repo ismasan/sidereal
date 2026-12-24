@@ -18,9 +18,9 @@ module Sidereal
     # takes no live updates, submitting it loads the page with the new filters.
     #
     # A page patched in while someone types would put back the value they last
-    # sent. So the form's own fields stay as the browser has them after it
-    # changes the filters, until something else does. That isn't possible with
-    # a +<textarea>+, so there's no helper for one.
+    # sent. So the form's fields, and their errors, stay as the browser has them
+    # unless another form was the last to change the filters. That isn't
+    # possible with a +<textarea>+, so there's no helper for one.
     #
     # Rendered via the +query+ helper in {BaseComponent}.
     #
@@ -93,7 +93,7 @@ module Sidereal
         # A page a route renders itself has the request's params.
         @params = page.current_query&.params || @page_class.parse_params(params).value
         @cid = LocalID.new([@page_class.query_class.type, @key].map { |part| sanitize_id(part) }.join('-'))
-        @sent_current = page.current_query&.form == @cid.to_s
+        @changed_elsewhere = ![nil, @cid.to_s].include?(page.current_query&.form)
       end
 
       def listeners
@@ -115,7 +115,9 @@ module Sidereal
         raise ArgumentError, "#{name.inspect} isn't a filter of #{@page_class.inspect}. Its filters: #{filters.join(', ')}"
       end
 
-      def preserve(attribute) = @sent_current ? { data_preserve_attr: attribute } : {}
+      def preserve(attribute) = @changed_elsewhere ? {} : { data_preserve_attr: attribute }
+
+      def preserve_errors = @changed_elsewhere ? {} : { data_ignore_morph: true }
 
       # An optional filter has no value when its box is unchecked, as before the
       # form was first sent. A required one would get its default instead.
