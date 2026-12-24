@@ -300,21 +300,80 @@ module Sidereal
       # Each call merges into the schema declared so far, starting from the
       # superclass's, and a field declared again takes its new type.
       #
+      # A block declares fields as a message's payload does, and can tell
+      # apart the ones the browser may change after the page loads, its
+      # filters, from the ones that stay as the page was loaded with:
+      #
+      #   query_schema do
+      #     attribute :account_id, Types::UUID::V4
+      #     filter? :q, String
+      #     filter :sort, Types::String.default('name')
+      #   end
+      #
+      # A page with filters gets a {Query} class for its params, its +Query+
+      # constant (see {.query_class}). A path segment can't be a filter.
+      #
       # Without arguments, returns the schema: the declared one merged over
       # the path segments, or just the segments (+Types::Hash[id: String]+),
       # or an empty one for a page with neither.
       #
       # @param schema [Plumb::HashClass, nil] a ready +Types::Hash[...]+
       # @param fields [Hash{Symbol => Object}] field types, as given to +Types::Hash[]+
+      # @yield declares fields with +attribute+, +attribute?+, +filter+ and
+      #   +filter?+. See {Query::Filters}
       # @return [Plumb::HashClass]
       # @raise [Plumb::TypeError] if a field's type has no Forms encoder
-      def query_schema(schema = nil, **fields)
+      # @raise [ArgumentError] if a filter is a path segment, or with a block
+      #   as well as fields
+      def query_schema(schema = nil, **fields, &block)
+        if block
+          raise ArgumentError, 'query_schema takes fields or a block, not both' if schema || fields.any?
+
+          schema = Query.schema(&block)
+        end
+
         if schema || fields.any?
           schema ||= Types::Hash[fields]
           @declared_query_schema = @declared_query_schema ? @declared_query_schema + schema : schema
           compile_query_schema!
         end
         @query_schema || compile_query_schema!
+      end
+
+      # The page's own {Query} class, whose payload has the page's
+      # {.query_schema}, or +nil+ for a page without filters. It's the page's
+      # +Query+ constant, for a class body to react to after declaring the
+      # schema:
+      #
+      #   on Query do |query|
+      #     browser.patch_elements ProductList.new(query.payload.q)
+      #   end
+      #
+      # Its type comes from the page's name, or from its {.path} for a page
+      # without one, which has no query class until it has a path. Declaring
+      # the schema or the path again replaces the class, and keeps its reaction.
+      #
+      # @return [Class<Query>, nil]
+      attr_reader :query_class
+
+      # The serializer of {.query_class} for forms. Apart from {App.forms_codec},
+      # so a query can't be sent as a command.
+      #
+      # @return [FormsCodec, nil] +nil+ for a page without filters
+      def query_codec
+        @query_codec ||= FormsCodec.for(query_class) if query_class
+      end
+
+      # The params +query+ stands for, as {.load} takes them: like
+      # {.parse_params}'s, they leave out optional fields without a value.
+      #
+      # @param query [Query] an instance of {.query_class}
+      # @return [Hash{Symbol => Object}]
+      def query_params(query)
+        query_schema._schema.to_h.each_with_object({}) do |(key, _), params|
+          value = query.payload[key.to_sym]
+          params[key.to_sym] = value unless value.nil? && key.optional?
+        end
       end
 
       # {.query_schema} compiled through +Plumb::Codec::Forms+: takes the
@@ -615,12 +674,22 @@ module Sidereal
       def inherited(subclass)
         super
         reactions.each do |message_class, block|
-          subclass.reactions[message_class] = block
+          if message_class.equal?(query_class)
+            subclass.query_reaction = block
+          else
+            subclass.reactions[message_class] = block
+          end
         end
         subclass.correlation_types.merge(correlation_types)
         subclass.query_schema(@declared_query_schema) if @declared_query_schema
         subclass.disable_causal_reactivity! unless causal_reactivity?
       end
+
+      protected
+
+      # The reaction to {.query_class}, held while there's no class to register
+      # it for.
+      attr_writer :query_reaction
 
       private
 
@@ -643,6 +712,32 @@ module Sidereal
           Plumb::Codec::Forms >> schema
         end
         @query_schema = schema
+        define_query_class!
+        schema
+      end
+
+      # Set {.query_class} from {.query_schema}, moving the reaction to the
+      # class it replaces, if any.
+      def define_query_class!
+        filters = Query.filters_in(@query_schema._schema)
+        if (segment = (filters & path_segments).first)
+          raise ArgumentError, "#{segment.inspect} is a segment of #{path}, so it can't be a filter"
+        end
+
+        if @query_class
+          @query_reaction = reactions.delete(@query_class) || @query_reaction
+          remove_const(:Query)
+          @query_class = @query_codec = nil
+        end
+        id = name || path
+        return if filters.empty? || id.nil?
+
+        fields = @query_schema._schema.to_h
+        @query_class = Query.define("sidereal.queries.#{id}") do
+          fields.each { |key, type| key.optional? ? attribute?(key.to_sym, type) : attribute(key.to_sym, type) }
+        end
+        const_set(:Query, @query_class)
+        reactions[@query_class] = @query_reaction if @query_reaction
       end
 
       # The message classes a source given to {.on} stands for.

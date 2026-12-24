@@ -10,6 +10,16 @@ PageTestNotification = Sidereal::Message.define('page_test.notification') do
   attribute :text, Sidereal::Types::String
 end
 
+# Named, to resolve Query from a class body.
+class PageTestSearch < Sidereal::Page
+  path '/page_test/search'
+  query_schema { filter? :q, String }
+
+  on Query do |query|
+    browser.patch_elements query.payload.q
+  end
+end
+
 class FakeSSE
   attr_reader :patches, :signals
 
@@ -157,6 +167,133 @@ RSpec.describe Sidereal::Page do
       expect {
         Class.new(Sidereal::Page) { query_schema(at: Class.new) }
       }.to raise_error(Plumb::TypeError)
+    end
+  end
+
+  describe '.query_schema with a block' do
+    let(:page_class) do
+      Class.new(Sidereal::Page) do
+        path '/shops/:id/search'
+        query_schema do
+          attribute :account_id, Sidereal::Types::Integer
+          filter? :q, String
+          filter :sort, Sidereal::Types::String.default('name')
+          filter? :from, Sidereal::Types::Date.nullable
+        end
+      end
+    end
+
+    it 'decodes params as the other forms do' do
+      result = page_class.parse_params({ 'id' => '1', 'account_id' => '2', 'from' => '2026-01-02', 'other' => 'x' })
+
+      expect(result.value).to eq({ id: '1', account_id: 2, sort: 'name', from: Date.new(2026, 1, 2) })
+      expect(page_class.parse_params({ id: '1', account_id: 'x' }).errors.keys).to eq([:account_id])
+    end
+
+    it 'defines a query class with all the params, as the Query constant' do
+      expect(page_class.query_class).to be < Sidereal::Query
+      expect(page_class::Query).to equal(page_class.query_class)
+      expect(page_class.query_class.type).to eq('sidereal.queries./shops/:id/search')
+      expect(page_class.query_class.payload_attribute_names).to contain_exactly(:id, :account_id, :q, :sort, :from)
+      expect(page_class.query_class.filter_names).to eq(%i[q sort from])
+    end
+
+    it 'names the query class after a named page, and lets its class body react to Query' do
+      expect(PageTestSearch.query_class.type).to eq('sidereal.queries.PageTestSearch')
+      expect(PageTestSearch.query_class.name).to eq('PageTestSearch::Query')
+      expect(PageTestSearch.reactions).to have_key(PageTestSearch.query_class)
+    end
+
+    it 'defines no query class for a page without filters' do
+      fixed = Class.new(Sidereal::Page) do
+        path '/items/:id'
+        query_schema { attribute? :page, Sidereal::Types::Integer }
+      end
+
+      expect(fixed.query_class).to be_nil
+      expect(fixed.query_codec).to be_nil
+      expect(fixed.const_defined?(:Query, false)).to be(false)
+      expect(fixed.parse_params({ id: '1', page: '2' }).value).to eq({ id: '1', page: 2 })
+    end
+
+    it 'takes the path after the schema' do
+      late = Class.new(Sidereal::Page) do
+        query_schema { filter? :q, String }
+        path '/items/:id'
+      end
+
+      expect(late.query_class.payload_attribute_names).to contain_exactly(:id, :q)
+    end
+
+    it 'merges with fields declared before and after it' do
+      merged = Class.new(Sidereal::Page) do
+        path '/items'
+        query_schema(page?: Sidereal::Types::Integer)
+        query_schema { filter? :q, String }
+        query_schema(sort?: String)
+      end
+
+      expect(merged.query_class.payload_attribute_names).to contain_exactly(:page, :q, :sort)
+      expect(merged.query_class.filter_names).to eq([:q])
+    end
+
+    it 'raises for a filter that is a path segment, whichever comes first' do
+      message = /:id is a segment of .* so it can't be a filter/
+
+      expect { Class.new(Sidereal::Page) { path '/items/:id'; query_schema { filter :id, String } } }
+        .to raise_error(ArgumentError, message)
+      expect { Class.new(Sidereal::Page) { query_schema { filter :id, String }; path '/items/:id' } }
+        .to raise_error(ArgumentError, message)
+    end
+
+    it 'raises when given fields as well' do
+      expect { Class.new(Sidereal::Page) { query_schema(page?: String) { filter? :q, String } } }
+        .to raise_error(ArgumentError, /fields or a block/)
+    end
+
+    it 'gives a subclass its own query class, with the inherited filters' do
+      child = Class.new(page_class) do
+        path '/child/:id'
+        query_schema do
+          attribute :sort, String
+          filter? :size, Sidereal::Types::Integer
+        end
+      end
+
+      expect(child.query_class).not_to equal(page_class.query_class)
+      expect(child::Query.type).to eq('sidereal.queries./child/:id')
+      expect(child.query_class.filter_names).to contain_exactly(:q, :from, :size)
+      expect(page_class.query_class.filter_names).to eq(%i[q sort from])
+    end
+
+    it 'keeps a reaction to Query when the class is replaced or inherited' do
+      reaction = proc { |query| query }
+      page = Class.new(Sidereal::Page) do
+        path '/items'
+        query_schema { filter? :q, String }
+        on self::Query, &reaction
+        query_schema { filter? :size, String }
+      end
+      child = Class.new(page) { path '/child' }
+
+      expect(page.reactions.select { |klass, _| klass < Sidereal::Query }).to eq({ page.query_class => reaction })
+      expect(child.reactions.select { |klass, _| klass < Sidereal::Query }).to eq({ child.query_class => reaction })
+    end
+
+    it 'decodes a form into a query payload with the query codec, and reports errors by field' do
+      codec = page_class.query_codec
+
+      expect(codec.resolve(page_class.query_class.type, { id: '1', account_id: '2', q: 'tea' }).value.q).to eq('tea')
+      expect(codec.resolve(page_class.query_class.type, { id: '1', account_id: '2', from: 'bad' }).errors.keys).to eq([:from])
+    end
+
+    it 'gives load the same params from a query as from a request' do
+      [{ id: '1', account_id: '2' }, { id: '1', account_id: '2', q: '', sort: 'size', from: '2026-01-02' }].each do |raw|
+        payload = page_class.query_codec.resolve(page_class.query_class.type, raw).value
+        query = page_class.query_class.new(payload:)
+
+        expect(page_class.query_params(query)).to eq(page_class.parse_params(raw).value)
+      end
     end
   end
 

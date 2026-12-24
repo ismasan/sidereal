@@ -359,15 +359,6 @@ module Sidereal
           and every error is listed.
         TEXT
 
-        # A codec registry holding a single command class.
-        OneCommand = Data.define(:command_class) do
-          def all(&) = [command_class].each(&)
-
-          def [](type)
-            command_class if type == command_class.type
-          end
-        end
-
         def call
           attributes = @attributes || []
           if (attributes & HELP).any?
@@ -408,7 +399,7 @@ module Sidereal
         # have one (App.forms_codec), but any command can be dispatched here,
         # so build it on the spot.
         def forms_codec(command_class)
-          Sidereal::FormsCodec.new(registry: OneCommand.new(command_class)).compile!
+          Sidereal::FormsCodec.for(command_class)
         end
 
         # {attribute => message}, nested for nested attributes, as --path: message.

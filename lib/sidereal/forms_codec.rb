@@ -31,6 +31,19 @@ module Sidereal
       def [](type) = app.handled_commands[type]
     end
 
+    # A codec registry holding a single message class.
+    OneMessage = Data.define(:message_class) do
+      def all(&) = [message_class].each(&)
+      def [](type) = (message_class if type == message_class.type)
+    end
+
+    # A compiled codec for +message_class+ alone, whether or not an app
+    # handles it.
+    #
+    # @param message_class [Class<Sidereal::Message>]
+    # @return [FormsCodec]
+    def self.for(message_class) = new(registry: OneMessage.new(message_class)).compile!
+
     # Decode form params into a payload without raising. Form input is user
     # input: a failure is a validation result to render back into the field it
     # came from, not an exception.
