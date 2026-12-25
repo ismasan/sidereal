@@ -52,6 +52,19 @@ module Sidereal
       def initialize(page_class:, params:, channels:, live: true, id: nil, page_channels: nil) = super
     end
 
+    # The local signal the layout sets to the URL of the page's stream.
+    STREAM_URL_SIGNAL = '_stream_url'
+
+    # A Datastar expression that opens the page's stream, or opens it again:
+    # Datastar cancels the one before. It sends the page's signals as they are
+    # now, which {.stream} finds in +sse.signals+, so a page can change what it
+    # shows by changing its signals and opening its stream again:
+    #
+    #   button(data: { 'on:click' => "$sort = 'name'; #{Sidereal::Page::OPEN_STREAM}" }) { 'By name' }
+    #
+    # The stream closes while the tab is hidden, and opens again after.
+    OPEN_STREAM = "@post($#{STREAM_URL_SIGNAL}, {openWhenHidden: false})"
+
     # What {.stream_token} signs. A token whose data doesn't match it
     # doesn't resolve.
     STREAM_DATA = Types::Hash[

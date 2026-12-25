@@ -473,11 +473,17 @@ module Sidereal
     # page (see {Page.stream_token}), so the browser can only subscribe to the
     # channels the page named. One that doesn't verify, as after the session
     # renews or the secret changes, gets the page reloaded for a fresh one.
-    get "#{Sidereal::Page::UPDATES_PATH}/:token" do |token:|
-      if (stream = Sidereal::Page.resolve_stream(token, self))
-        stream_page(stream)
-      else
-        reload_stale_page
+    #
+    # The layout opens it with a POST, so the page's signals come in the body:
+    # in a URL, more than a few KB of them would be refused. GET works too, for
+    # clients that send none.
+    %i[get post].each do |verb|
+      public_send(verb, "#{Sidereal::Page::UPDATES_PATH}/:token") do |token:|
+        if (stream = Sidereal::Page.resolve_stream(token, self))
+          stream_page(stream)
+        else
+          reload_stale_page
+        end
       end
     end
 

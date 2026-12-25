@@ -228,7 +228,7 @@ event.correlation_id  # => source_cmd.correlation_id
 
 ## App
 
-`Sidereal::App` is a web router with that implements a full reactive framework: command handlers, pages, layouts, and SSE streaming. It automatically sets up `POST /commands` and `GET /_updates/:token` endpoints, the second for pages' live updates (see [Per-page channels](#per-page-channels)).
+`Sidereal::App` is a web router with that implements a full reactive framework: command handlers, pages, layouts, and SSE streaming. It automatically sets up `POST /commands` and `/_updates/:token` endpoints, the second for pages' live updates (see [Per-page channels](#per-page-channels)).
 
 ```ruby
 class ChatApp < Sidereal::App
@@ -785,7 +785,7 @@ class OrderPage < Sidereal::Page
 end
 ```
 
-The browser never names a channel. The layout signs the page's key, the params it was rendered with and its channels into a token, with the [`sidereal.signer`](#sidereals-components) component, and points the browser at `GET /_updates/<token>`. The stream verifies the token, subscribes, and only then loads the page again from those params to render it on connect, so nothing published in between is lost. A forged or altered token gets nothing, so a client can only subscribe to what a page it was shown named. By default, the signer is a `Sidereal::Signer`, with a key derived from the app's master secret (see [Sidereal's components](#sidereals-components)).
+The browser never names a channel. The layout signs the page's key, the params it was rendered with and its channels into a token, with the [`sidereal.signer`](#sidereals-components) component, and points the browser at `POST /_updates/<token>`, a POST so that the page's signals fit. The stream verifies the token, subscribes, and only then loads the page again from those params to render it on connect, so nothing published in between is lost. A forged or altered token gets nothing, so a client can only subscribe to what a page it was shown named. By default, the signer is a `Sidereal::Signer`, with a key derived from the app's master secret (see [Sidereal's components](#sidereals-components)).
 
 The token is bound to the session the page rendered in, when the app has [sessions](#sessions): a token from another session is refused. A stream request with no session at all, as from a browser that refuses cookies, still gets the page's channels, but not the session's own channel, since it can't prove it's in that session. Rack only gives a session its id once something is stored in it, and changes it only when the session is renewed, so a login that writes to the session changes it. To cut off open tabs at logout, renew the session rather than only clearing it (`request.env['rack.session.options'][:renew] = true`). A refused token, like one signed with a secret that has since changed, gets the page reloaded, which renders a fresh one.
 
@@ -1064,7 +1064,36 @@ If a filter changes what [`#channel_names`](#per-page-channels) returns, the bro
 - **`load` must authorize every filter.** A `before` hook that checks a param of the page's `GET` doesn't see the filters a query changes. Declare a param you check there with `attribute`, which a query can't change.
 - **Filters end up in the URL**, so in the browser's history and in access logs. Don't use one for anything private.
 - **Without sessions, the stream's URL is the only credential.** Whoever has it can read the page's updates and change its filters, and it doesn't expire. Keep `/_updates` URLs out of your logs.
-- Each query is a cheap request that runs `load`. Renders are combined for one tab, not for one user, so limit the rate of `POST /_updates/*` in the app or its proxy if you need to. All of a page's filters together are limited to 2KB.
+- Each query is a cheap request that runs `load`. Renders are combined for one tab, not for one user, so limit the rate of `POST /_updates/*/query` in the app or its proxy if you need to. All of a page's filters together are limited to 2KB.
+
+### Rendering from signals
+
+A page can keep its state in Datastar signals, and open its stream again when they change. The stream is opened with a `@post`, which sends every signal whose name doesn't start with `_`, and `Page.stream` finds them in `sse.signals`:
+
+```ruby
+class SearchPage < Sidereal::Page
+  path '/search'
+
+  def self.stream(channel, sse, params, ctx, **)
+    super(channel, sse, params.merge(selected: Array(sse.signals['selected'])), ctx, **)
+  end
+
+  def self.load(params, ctx) = new(items: Item.all, selected: params.fetch(:selected, []))
+
+  def view_template
+    div(id: 'search', data: { signals: '{selected: []}' }) do
+      @items.each do |item|
+        button(data: { 'on:click' => "$selected = [...$selected, '#{item.id}']; #{Sidereal::Page::OPEN_STREAM}" }) { item.name }
+      end
+      p { "#{@selected.size} selected" }
+    end
+  end
+end
+```
+
+- Datastar closes the stream before when a new one opens, and the new one renders the page first. So there's no request of its own to handle, and a tab that was hidden comes back with the signals as they are.
+- **Signals aren't signed.** Check them as you would any form's fields.
+- A message with a handler of its own, `on(Event) { ... }`, is missed if it's published while the stream reopens. What the page renders from its data isn't, since it renders again.
 
 ## Layout
 
@@ -2834,7 +2863,7 @@ sequenceDiagram
     end
 
 
-    Browser->>App: GET /_updates/<signed token> (SSE)
+    Browser->>App: POST /_updates/<signed token> (SSE)
     App->>PubSub: Subscribe to the page's channels
     PubSub->>App: Event
     App->>App: Page reactions render HTML

@@ -255,7 +255,7 @@ RSpec.describe 'Sidereal::App.page' do
     expect(loaded).to eq([{ id: 12, from: Date.new(2026, 11, 1) }])
   end
 
-  def updates_url = last_response.body[/data-init="@get\('([^']*)'\)"/, 1]
+  def updates_url = CGI.unescapeHTML(last_response.body)[%r{"_stream_url":"([^"]*)"}, 1]
 
   describe 'updates stream' do
     def session_channel = a_string_matching(/\Asidereal\.sessions\.\h{32}\z/)
@@ -272,7 +272,7 @@ RSpec.describe 'Sidereal::App.page' do
       get '/accounts/12/expenses?from=2026-11-01&other=x'
       url = updates_url
 
-      get url
+      post url
 
       expect(url).to start_with('/_updates/')
       expect(last_response.status).to eq(200)
@@ -288,7 +288,7 @@ RSpec.describe 'Sidereal::App.page' do
         get '/accounts/12/expenses'
         url = updates_url
 
-        get url
+        post url
 
         expect(subscribed).to match([['accounts.12', 'users.ada', session_channel, stream_channel]])
       end
@@ -298,7 +298,7 @@ RSpec.describe 'Sidereal::App.page' do
       get '/accounts/12/expenses'
       url = updates_url
 
-      get url
+      post url
 
       expect(subscribed).to match([['accounts.12', session_channel, stream_channel]])
     end
@@ -310,7 +310,7 @@ RSpec.describe 'Sidereal::App.page' do
       clear_cookies
       get '/login'
 
-      get url
+      post url
 
       expect(last_response.headers['content-type']).to include('text/event-stream')
       expect(last_response.body).to include('location.reload()')
@@ -323,10 +323,18 @@ RSpec.describe 'Sidereal::App.page' do
       url = updates_url
       clear_cookies
 
-      get url
+      post url
 
       expect(last_response.headers['content-type']).to include('text/event-stream')
       expect(subscribed).to match([['accounts.12', 'users.ada', a_string_matching(/\Asidereal\.streams\.\h{32}\z/)]])
+    end
+
+    it 'takes a GET too' do
+      get '/accounts/12/expenses'
+      get updates_url
+
+      expect(last_response.status).to eq(200)
+      expect(subscribed.size).to eq(1)
     end
 
     it 'reloads the page without subscribing for a token it did not sign' do
@@ -345,7 +353,7 @@ RSpec.describe 'Sidereal::App.page' do
     expect(last_response.status).to eq(404)
     expect(last_response.body).to include('expenses')
 
-    get updates_url
+    post updates_url
 
     expect(last_response.status).to eq(200)
     expect(subscribed.first).to include('accounts.404')
@@ -412,7 +420,7 @@ RSpec.describe 'Sidereal::App.page, with a query' do
 
   it "streams the page with the browser's filters, then with those of a query to its private channel" do
     get '/admin/shops/7/search?q=old'
-    url = last_response.body[/data-init="@get\('([^']*)'\)"/, 1]
+    url = CGI.unescapeHTML(last_response.body)[/"_stream_url":"([^"]*)"/, 1]
     stream = Sidereal::Page.resolve_stream(url.split('/').last, page_app.new(last_request))
     query = page_class.query_class.new(payload: { id: '7', q: 'tea' }, metadata: { Sidereal::Query::STREAM_KEY => stream.id })
     cookie = last_response.headers['set-cookie'].split(';').first
@@ -435,7 +443,7 @@ RSpec.describe 'Sidereal::App.page, with a query' do
 
   it 'streams the page with the filters a form posts while the stream is open' do
     get '/admin/shops/7/search?q=old'
-    url = last_response.body[/data-init="@get\('([^']*)'\)"/, 1]
+    url = CGI.unescapeHTML(last_response.body)[/"_stream_url":"([^"]*)"/, 1]
     cookie = last_response.headers['set-cookie'].split(';').first
     _, _, body = app.call(Rack::MockRequest.env_for(url, 'HTTP_COOKIE' => cookie))
     socket = client('replaceState')
@@ -478,7 +486,7 @@ RSpec.describe 'Sidereal::App.page, with a query' do
 
     def app = page_app
 
-    def updates_url = last_response.body[/data-init="@get\('([^']*)'\)"/, 1]
+    def updates_url = CGI.unescapeHTML(last_response.body)[/"_stream_url":"([^"]*)"/, 1]
 
     def stream = Sidereal::Page.resolve_stream(updates_url.split('/').last, page_app.new(last_request))
 
@@ -679,7 +687,7 @@ RSpec.describe 'Sidereal::App.page, without channels, with live reload on' do
 
   def app = page_app
 
-  def updates_url = last_response.body[/data-init="@get\('([^']*)'\)"/, 1]
+  def updates_url = CGI.unescapeHTML(last_response.body)[%r{"_stream_url":"([^"]*)"}, 1]
 
   before do
     Sidereal.config.config!('sidereal.assets.live_reload') { true }
@@ -715,7 +723,7 @@ RSpec.describe 'Sidereal::App.page, without channels, with live reload on' do
     url = updates_url
     get '/login'
 
-    get url
+    post url
 
     # An accepted stream stays open, so its body isn't read: a refused
     # token would reload the page without subscribing.

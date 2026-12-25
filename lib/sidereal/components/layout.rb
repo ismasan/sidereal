@@ -80,8 +80,9 @@ module Sidereal
 
         return unless (url = updates_url)
 
-        onload = _d.init.get(url)
-        onload = onload.signals(query_signals(url)) if page.class.query_class && Array(page.channel_names).any?
+        signals = { Sidereal::Page::STREAM_URL_SIGNAL => url }
+        signals.merge!(query_signals(url)) if page.class.query_class && Array(page.channel_names).any?
+        onload = _d.init.run(Sidereal::Page::OPEN_STREAM).signals(signals)
         # onload needs to be at the end
         # to make sure to collect all signals on the page
         div(data: onload.to_h)

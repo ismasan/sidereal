@@ -64,8 +64,18 @@ RSpec.describe Sidereal::Components::Layout do
   end
 
   describe '#body' do
-    # The stream URL's token, from the SSE init div in +html+.
-    def stream_token(html) = html[%r{data-init="@get\('/_updates/([^']+)'\)"}, 1]
+    # The signals of the SSE init div in +html+.
+    def foot_signals(html) = JSON.parse(CGI.unescapeHTML(html[/data-signals="([^"]*_stream_url[^"]*)"/, 1]))
+
+    # The token of the stream it opens.
+    def stream_token(html) = foot_signals(html)['_stream_url'].split('/').last
+
+    it 'opens the stream with a POST, which sends the signals in its body, and closes it while the tab is hidden' do
+      Sidereal::Page.register(page_class)
+      html = render_layout
+      expect(CGI.unescapeHTML(html)).to include('data-init="@post($_stream_url, {openWhenHidden: false})"')
+      expect(foot_signals(html).keys).to eq(['_stream_url'])
+    end
 
     it 'points the SSE init div at a signed stream for the page, its params and its channels' do
       Sidereal::Page.register(page_class)
@@ -86,8 +96,7 @@ RSpec.describe Sidereal::Components::Layout do
       [live, quiet, page_class].each { |klass| Sidereal::Page.register(klass) }
 
       html = render_layout(layout_class.new(live.new))
-      signals = JSON.parse(CGI.unescapeHTML(html[/data-signals="([^"]*_query_url[^"]*)"/, 1]))
-      expect(signals).to eq('_query_url' => "/_updates/#{stream_token(html)}/query", '_query_sequence' => 0)
+      expect(foot_signals(html)).to include('_query_url' => "/_updates/#{stream_token(html)}/query", '_query_sequence' => 0)
 
       expect(render_layout).not_to include('_query_url')
 
@@ -125,7 +134,7 @@ RSpec.describe Sidereal::Components::Layout do
       mounted_request = Rack::Request.new(mounted_env)
       mounted_context = Struct.new(:request) { include Sidereal::RequestHelpers }.new(mounted_request)
       html = layout.call(context: mounted_context) { page.call }
-      expect(html).to match(%r{data-init="@get\('/myapp/_updates/[^']+'\)"})
+      expect(foot_signals(html)['_stream_url']).to start_with('/myapp/_updates/')
     end
 
     it 'omits the SSE init div when the page subscribes to no channels' do

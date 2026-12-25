@@ -12,6 +12,10 @@
   field's wrapper to be on the page. It answers with one script, so a rejected command's
   result from `Testing::Harness` has it in `elements`, instead of the error `<span>`.
   `Result#errors` is the same.
+- The layout opens a page's live updates with `@post`, not `@get`, so the page's signals
+  come in the body, however large. `Page::OPEN_STREAM` is the expression that opens the
+  stream again with the signals as they are now, for a page that renders from them.
+  Overrides of `Page.stream` find them in `sse.signals`. `GET /_updates/<token>` still works.
 - `Page.not_found(page)` marks a page `load` returns, so its route answers 404 while
   still rendering it. `App#component` defaults its status to the page's `http_status`.
 - A page that names no channels gets a live reload stream token that isn't bound to a
