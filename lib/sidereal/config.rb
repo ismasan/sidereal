@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'stringio'
+require 'datastar'
 require 'sourced/component'
 
 module Sidereal
@@ -37,6 +39,9 @@ module Sidereal
   #                       secret_key_base
   #   signer              Signer, with the key secrets derive for it: signs the
   #                       URLs of pages' live updates
+  #   sse.compression     how SSE responses are compressed: true, false, or a list
+  #                       of encodings with their options. Builds into a
+  #                       Datastar::CompressionConfig. See SSECompression
   #   assets.mode         :single (layouts link each asset) or :combined (they
   #                       link one stylesheet bundle, and each script). See
   #                       Sidereal::Assets
@@ -80,6 +85,34 @@ module Sidereal
     # Which process runs the dispatcher: every process, or only the one the
     # elector promotes. See DispatcherRunner.
     DispatcherProcess = T::Value[:all] | T::Value[:leader]
+
+    # Turns what Datastar's +compression+ setting takes into a
+    # Datastar::CompressionConfig: +true+, +false+, or a list of encodings,
+    # preferred first, ex. +[[:br, { quality: 5 }], :gzip]+.
+    #
+    # Datastar only hands an encoder its options when a response streams, so
+    # this compresses a few bytes with each one: an option out of range fails
+    # the boot instead of every stream.
+    SSECompression = T::Any >> lambda { |result|
+      begin
+        compression = Datastar::CompressionConfig.build(result.value)
+        %w[br gzip].each do |encoding|
+          request = Rack::Request.new('HTTP_ACCEPT_ENCODING' => encoding)
+          socket = compression.negotiate(request).wrap_socket(StringIO.new)
+          socket << 'test'
+          socket.close
+        end
+        result.valid(compression)
+      rescue StandardError, LoadError => e
+        result.invalid(errors: e.message)
+      end
+    }
+
+    # The default +sse.compression+. Every open page has a compressor of its own,
+    # and compressing blocks the process's other fibers. Brotli's own default
+    # quality, 11, takes about 70ms for a 57KB render, where 4 takes 0.3ms for
+    # 20% more bytes. See benchmark/sse_compression.rb.
+    DEFAULT_SSE_COMPRESSION = [[:br, { quality: 4 }], :gzip].freeze
 
     # A backend integration applies itself to a root via +#setup(config, **opts)+.
     # See Root#use.
@@ -209,6 +242,10 @@ module Sidereal
         c.declare('signer', SignerInterface,
                   description: "Signs and verifies the URLs of pages' live updates")
         c.config!('signer', ['secrets']) { |secrets| Signer.new(secrets.derive('sidereal.signer')) }
+
+        c.declare('sse.compression', SSECompression,
+                  description: 'How SSE responses are compressed: true, false, ' \
+                               'or a list of encodings with their options') { DEFAULT_SSE_COMPRESSION }
 
         c.declare('assets.mode', T::Symbol.options(Assets::MODES),
                   description: 'What layouts link: each asset (:single), or one stylesheet bundle and each script (:combined)') { :single }

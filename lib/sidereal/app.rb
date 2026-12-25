@@ -2,12 +2,13 @@
 
 require 'datastar'
 require 'datastar/async_executor'
+require_relative 'config'
 require_relative 'commander'
 require_relative 'scripts'
 require_relative 'components/basic_layout'
 
 Datastar.configure do |config|
-  config.compression = true
+  config.compression = Sidereal::Config::DEFAULT_SSE_COMPRESSION
   config.executor = Datastar::AsyncExecutor.new
 end
 
@@ -705,13 +706,21 @@ module Sidereal
     #
     # Also aliased as {#browser} for readability inside handler blocks.
     def datastar
-      @datastar ||= self.class.streamer_class.new(request:, view_context: self, heartbeat: 0.4).on_error do |err|
+      @datastar ||= self.class.streamer_class.new(request:, view_context: self, heartbeat: 0.4, compression: sse_compression).on_error do |err|
         puts "Datastar error: #{err}"
         puts err.backtrace.join("\n")
       end
     end
 
     alias_method :browser, :datastar
+
+    # The +sidereal.sse.compression+ component, or Datastar's own setting while
+    # the config isn't built, as in specs that call an app without booting it.
+    private def sse_compression
+      Sidereal.config['sidereal.sse.compression']
+    rescue Sourced::Component::NotBuiltError
+      Datastar.config.compression
+    end
 
     private def before_command(cmd)
       cmd

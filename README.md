@@ -2042,6 +2042,7 @@ Sidereal.config.config!('sidereal.workers.count') { 10 }
 | `sidereal.scheduler` | `Sidereal.scheduler` | the [Scheduler](#fixed-schedules). Starts after the runner |
 | `sidereal.secret_key_base` | `SIDEREAL_SECRET`, or else `storage/secret.txt` in the working directory, which building creates | the app's master secret, at least 64 bytes. See [Running with Falcon](#running-with-falcon). A generated app implements it in `config/components/secrets.rb`, the same way, with the file in the app's `storage/` |
 | `sidereal.secrets` | `Sidereal::KeyGenerator` | derives a key for each purpose from the master secret, with HKDF-SHA256 (`derive('session')`), so one secret serves them all, and a derived key reveals neither the secret nor the other keys. Anything that answers `derive(purpose)`, ex. one that reads a key for each purpose from a vault. `Sidereal.secrets` reads it |
+| `sidereal.sse.compression` | `[[:br, { quality: 4 }], :gzip]` | how SSE responses are compressed. See [SSE compression](#sse-compression) |
 | `sidereal.assets.mode` | `:single` | what layouts link: each [asset](#assets) (`:single`), or one stylesheet bundle and each script (`:combined`) |
 | `sidereal.assets.watch` | `true`, `false` in production | in `:single` mode, whether layouts notice when an asset's file changes. See [Assets](#assets) |
 | `sidereal.assets.host` | `nil` | a host asset URLs start with, such as a CDN's |
@@ -2050,6 +2051,24 @@ Sidereal.config.config!('sidereal.workers.count') { 10 }
 | `sidereal.signer` | `Sidereal::Signer`, with the key `sidereal.secrets` derive for it | signs and verifies tokens: pages' [stream URLs](#per-page-channels), and anything an app signs with it (`dep 'sidereal.signer'`). Anything that answers `generate(data, purpose:)` and `verify(token, purpose:)`, which returns `nil` for a token it didn't make. `Sidereal.signer` reads it |
 
 Implement any of them to replace it. See [Custom backends](#custom-backends).
+
+### SSE compression
+
+Page updates and the responses of `handle` blocks are compressed with an encoding the browser accepts: Brotli, or else gzip. `sidereal.sse.compression` changes which ones, and their options:
+
+```ruby
+Sidereal.config.config!('sidereal.sse.compression') { [[:br, { quality: 6 }], [:gzip, { level: 1 }]] }
+```
+
+| Value | |
+| --- | --- |
+| `[[:br, { quality: 4 }], :gzip]` (default) | these encodings, preferred first, with options for those that have them |
+| `true` | Brotli, or else gzip, with the encoders' own defaults: quality 11 for Brotli |
+| `false` | no compression, ex. when a proxy in front of the app does it |
+
+Brotli's `quality` goes from 0 to 11. Higher ones make a page's first render smaller, for more CPU and, up to 9, more memory for each open page. Its updates are mostly what the page already has, so from 3 up they compress to nearly the same size. Avoid 11: a 57KB render takes about 70ms, during which the process serves nothing else, against 0.3ms at 4, for 20% fewer bytes. `benchmark/sse_compression.rb` measures them.
+
+Gzip's `level` goes from 0 to 9. An unknown encoding, or a value out of range, fails the boot. A misspelt option name is ignored.
 
 ### Lifecycle
 

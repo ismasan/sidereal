@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+- The `sidereal.sse.compression` component sets how SSE responses are compressed: `true`,
+  `false`, or a list of encodings with their options. The default is now
+  `[[:br, { quality: 4 }], :gzip]`: Brotli used quality 11, which took about 70ms of CPU
+  for a 57KB page's first render, against 0.3ms, for output about 20% smaller.
 - Page queries: `query_schema` takes a block, whose `filter`s a page's form can change after
   it loads. The `query` helper renders the form, the page's live updates use the current
   filters, and the URL follows them. `on Query` in a page, or `App.query`, customizes what

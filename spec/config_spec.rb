@@ -116,6 +116,60 @@ RSpec.describe Sidereal::Config do
     end
   end
 
+  describe 'sse.compression' do
+    def encoding_for(accept)
+      config['sse.compression'].negotiate(Rack::Request.new('HTTP_ACCEPT_ENCODING' => accept)).encoding
+    end
+
+    it 'defaults to Brotli, or else gzip' do
+      config.build!
+
+      expect(encoding_for('gzip, br')).to eq(:br)
+      expect(encoding_for('gzip')).to eq(:gzip)
+    end
+
+    it 'defaults to Brotli at quality 4' do
+      config.build!
+      text = File.read(File.expand_path('../README.md', __dir__))
+      compress = lambda do |setting|
+        io = StringIO.new
+        setting.negotiate(Rack::Request.new('HTTP_ACCEPT_ENCODING' => 'br')).wrap_socket(io) << text
+        io.string
+      end
+
+      expect(compress.(config['sse.compression'])).to eq(compress.(Datastar::CompressionConfig.build([[:br, { quality: 4 }]])))
+      expect(compress.(config['sse.compression'])).not_to eq(compress.(Datastar::CompressionConfig.build(true)))
+    end
+
+    it 'takes a list of encodings, preferred first, with their options' do
+      config.config!('sse.compression') { [[:gzip, { level: 1 }], [:br, { quality: 5 }]] }
+      config.build!
+
+      expect(encoding_for('br, gzip')).to eq(:gzip)
+      expect(encoding_for('br')).to eq(:br)
+    end
+
+    it 'is built once' do
+      config.build!
+
+      expect(config['sse.compression']).to equal(config['sse.compression'])
+    end
+
+    [
+      'br',
+      [:zstd],
+      [[:br, { quality: 50 }]],
+      [[:gzip, { level: 50 }]],
+      [[:gzip, { level: 'fast' }]]
+    ].each do |value|
+      it "refuses #{value.inspect}" do
+        config.config!('sse.compression') { value }
+
+        expect { config.build! }.to raise_error(Plumb::ParseError, /\Asse\.compression: /)
+      end
+    end
+  end
+
   describe 'lifecycle' do
     it 'locks the registries on start, not on build' do
       config.build!

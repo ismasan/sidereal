@@ -1296,3 +1296,57 @@ RSpec.describe 'Sidereal::App.assets' do
     expect(last_response.status).to eq(404)
   end
 end
+
+RSpec.describe Sidereal::App, 'SSE compression' do
+  include Rack::Test::Methods
+
+  let(:app) do
+    Class.new(Sidereal::App) do
+      get('/stream') { browser.patch_elements('<p id="x">' + ('hello ' * 100) + '</p>') }
+    end
+  end
+
+  def stream(accept)
+    get '/stream', {}, 'HTTP_ACCEPT_ENCODING' => accept
+    last_response
+  end
+
+  it 'compresses with Brotli by default' do
+    Sidereal.config.build!
+
+    response = stream('gzip, br')
+
+    expect(response.headers['content-encoding']).to eq('br')
+    expect(Brotli.inflate(response.body)).to include('hello hello')
+  end
+
+  it 'compresses with the encodings and options of sidereal.sse.compression' do
+    sizes = [0, 9].map do |level|
+      Sidereal.reset_config!
+      Sidereal.config.config!('sidereal.secret_key_base') { 'spec-secret-' * 6 }
+      Sidereal.config.config!('sidereal.sse.compression') { [[:gzip, { level: }]] }
+      Sidereal.config.build!
+      response = stream('gzip, br')
+
+      expect(response.headers['content-encoding']).to eq('gzip')
+      expect(Zlib.gunzip(response.body)).to include('hello hello')
+      response.body.bytesize
+    end
+
+    expect(sizes.first).to be > sizes.last
+  end
+
+  it "doesn't compress when sidereal.sse.compression is false" do
+    Sidereal.config.config!('sidereal.sse.compression') { false }
+    Sidereal.config.build!
+
+    response = stream('gzip, br')
+
+    expect(response.headers).not_to have_key('content-encoding')
+    expect(response.body).to include('hello hello')
+  end
+
+  it "uses Datastar's setting while the config isn't built" do
+    expect(stream('gzip, br').headers['content-encoding']).to eq('br')
+  end
+end
