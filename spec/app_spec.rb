@@ -259,7 +259,6 @@ RSpec.describe 'Sidereal::App.page' do
 
   describe 'updates stream' do
     def session_channel = a_string_matching(/\Asidereal\.sessions\.\h{32}\z/)
-    def stream_channel = a_string_matching(/\Asidereal\.sessions\.\h{32}\.\h{32}\z/)
 
     before do
       allow(Sidereal).to receive(:pubsub).and_return(fake_pubsub)
@@ -277,7 +276,7 @@ RSpec.describe 'Sidereal::App.page' do
       expect(url).to start_with('/_updates/')
       expect(last_response.status).to eq(200)
       expect(last_response.headers['content-type']).to include('text/event-stream')
-      expect(subscribed).to match([['accounts.12', 'users.ada', session_channel, stream_channel]])
+      expect(subscribed).to match([['accounts.12', 'users.ada', session_channel]])
     end
 
     context 'with a session cookie coded as JSON' do
@@ -290,7 +289,7 @@ RSpec.describe 'Sidereal::App.page' do
 
         post url
 
-        expect(subscribed).to match([['accounts.12', 'users.ada', session_channel, stream_channel]])
+        expect(subscribed).to match([['accounts.12', 'users.ada', session_channel]])
       end
     end
 
@@ -300,7 +299,7 @@ RSpec.describe 'Sidereal::App.page' do
 
       post url
 
-      expect(subscribed).to match([['accounts.12', session_channel, stream_channel]])
+      expect(subscribed).to match([['accounts.12', session_channel]])
     end
 
     it 'reloads the page without subscribing when the session has changed since it rendered' do
@@ -326,7 +325,7 @@ RSpec.describe 'Sidereal::App.page' do
       post url
 
       expect(last_response.headers['content-type']).to include('text/event-stream')
-      expect(subscribed).to match([['accounts.12', 'users.ada', a_string_matching(/\Asidereal\.streams\.\h{32}\z/)]])
+      expect(subscribed).to eq([['accounts.12', 'users.ada']])
     end
 
     it 'takes a GET too' do
@@ -371,295 +370,6 @@ RSpec.describe 'Sidereal::App.page' do
 
     expect(last_response.status).to eq(400)
     expect(loaded).to be_empty
-  end
-end
-
-RSpec.describe 'Sidereal::App.page, with a query' do
-  include Rack::Test::Methods
-
-  let(:pubsub) { Sidereal::PubSub::Memory.new }
-  let(:page_class) do
-    Class.new(Sidereal::Page) do
-      path '/shops/:id/search'
-      query_schema { filter? :q, String }
-      define_singleton_method(:load) { |params, _ctx| new(params) }
-      define_method(:initialize) { |params| @params = params }
-      def view_template = p { "results for #{@params.inspect}" }
-    end
-  end
-  let(:page_app) do
-    page_class = self.page_class
-    Class.new(Sidereal::App) do
-      session(secret: 'a' * 64)
-      page page_class
-    end
-  end
-
-  def app = Rack::URLMap.new('/admin' => page_app)
-
-  # A client that hangs up at its first heartbeat after receiving +last+.
-  def client(last)
-    Class.new do
-      attr_reader :received
-
-      define_method(:initialize) { @received = +'' }
-      define_method(:<<) do |data|
-        raise Errno::EPIPE if @received.include?(last)
-
-        @received << data
-        self
-      end
-      def close(*) = nil
-    end.new
-  end
-
-  before do
-    Sidereal.config.build!
-    allow(Sidereal).to receive(:pubsub).and_return(pubsub)
-  end
-
-  it "streams the page with the browser's filters, then with those of a query to its private channel" do
-    get '/admin/shops/7/search?q=old'
-    url = CGI.unescapeHTML(last_response.body)[/"_stream_url":"([^"]*)"/, 1]
-    stream = Sidereal::Page.resolve_stream(url.split('/').last, page_app.new(last_request))
-    query = page_class.query_class.new(payload: { id: '7', q: 'tea' }, metadata: { Sidereal::Query::STREAM_KEY => stream.id })
-    cookie = last_response.headers['set-cookie'].split(';').first
-    signals = { page_query: 'q=kept' }
-    _, _, body = app.call(Rack::MockRequest.env_for(url, params: { datastar: JSON.generate(signals) }, 'HTTP_COOKIE' => cookie))
-    socket = client('replaceState')
-
-    Sync do |task|
-      reader = task.async { body.call(socket) }
-      task.sleep(0.01)
-      pubsub.publish(stream.channels.last, query)
-      reader.wait
-    end
-
-    events = socket.received
-    expect(events).to match(/results for .*kept.*results for .*tea.*page_query":"q=tea".*replaceState/m)
-    expect(events).to include('("/admin/shops/7/search?q=tea")')
-    expect(events).not_to include('old')
-  end
-
-  it 'streams the page with the filters a form posts while the stream is open' do
-    get '/admin/shops/7/search?q=old'
-    url = CGI.unescapeHTML(last_response.body)[/"_stream_url":"([^"]*)"/, 1]
-    cookie = last_response.headers['set-cookie'].split(';').first
-    _, _, body = app.call(Rack::MockRequest.env_for(url, 'HTTP_COOKIE' => cookie))
-    socket = client('replaceState')
-
-    Sync do |task|
-      reader = task.async { body.call(socket) }
-      task.sleep(0.01)
-      post "#{url}/query", { q: 'tea' }, 'HTTP_SIDEREAL_QUERY_FORM' => 'search-cmd', 'HTTP_SIDEREAL_QUERY_SEQUENCE' => '1'
-      expect(last_response.status).to eq(204)
-      reader.wait
-    end
-
-    expect(socket.received).to match(/results for .*old.*results for .*tea.*page_query":"q=tea".*\("search-cmd", {"q":""}, 1\).*replaceState/m)
-  end
-
-  describe 'sent by a form' do
-    let(:published) { [] }
-    let(:pubsub) do
-      published = self.published
-      Class.new do
-        define_method(:publish) { |channel, message| published << [channel, message] }
-      end.new
-    end
-    let(:page_class) do
-      Class.new(Sidereal::Page) do
-        path '/shops/:id/search'
-        query_schema do
-          attribute? :account, Sidereal::Types::Integer
-          filter? :q, String
-          filter? :from, Sidereal::Types::Date.nullable
-        end
-        define_singleton_method(:load) { |params, _ctx| new(params) }
-        define_method(:initialize) { |params| @params = params }
-        def view_template
-          p { "results for #{@params.inspect}" }
-          query { |f| f.text_field :q }
-        end
-      end
-    end
-
-    def app = page_app
-
-    def updates_url = CGI.unescapeHTML(last_response.body)[/"_stream_url":"([^"]*)"/, 1]
-
-    def stream = Sidereal::Page.resolve_stream(updates_url.split('/').last, page_app.new(last_request))
-
-    def submit(url, fields, form: 'search-cmd', sequence: '3')
-      post "#{url}/query", fields, 'HTTP_SIDEREAL_QUERY_FORM' => form, 'HTTP_SIDEREAL_QUERY_SEQUENCE' => sequence
-    end
-
-    def shown_errors = JSON.parse(last_response.body[/"search-cmd", (\{.*?\}), 3\)/, 1])
-
-    # Send the block's requests to +other+, as a new browser.
-    def in_app(other)
-      define_singleton_method(:app) { other }
-      with_session(other.object_id) { yield }
-    end
-
-    # Load the page, and submit +fields+ to its stream.
-    def load_and_submit(fields, **)
-      get '/shops/7/search?account=1&q=old'
-      @stream = stream
-      submit(updates_url, fields, **)
-    end
-
-    it "publishes the filters to the page's own stream, with its other params, and answers 204" do
-      expect(Sidereal.store).not_to receive(:append)
-      load_and_submit({ q: 'tea', from: '2026-01-02', id: '8', account: '2', type: 'x' })
-
-      expect(last_response.status).to eq(204)
-      expect(last_response.body).to be_empty
-      expect(published.map(&:first)).to eq([@stream.channels.last])
-      query = published.first.last
-      expect(query.class).to equal(page_class.query_class)
-      expect(query.payload.to_h).to eq({ id: '7', account: 1, q: 'tea', from: Date.new(2026, 1, 2) })
-      expect(query.metadata).to eq(
-        Sidereal::Page::SESSION_DIGEST_KEY => Sidereal::Page.session_digest(page_app.new(last_request)),
-        Sidereal::Query::STREAM_KEY => @stream.id,
-        Sidereal::Query::SEQUENCE_KEY => 3,
-        Sidereal::Query::FORM_KEY => 'search-cmd'
-      )
-    end
-
-    it "leaves out a form id or sequence number that can't be one" do
-      load_and_submit({ q: 'tea' }, form: %q(x"</script>), sequence: '3.5')
-
-      expect(published.first.last.metadata.keys).to contain_exactly(Sidereal::Page::SESSION_DIGEST_KEY, Sidereal::Query::STREAM_KEY)
-    end
-
-    it "publishes nothing when a filter is invalid, and shows its error, clearing the others'" do
-      load_and_submit({ q: 'tea', from: 'nope' })
-
-      expect(published).to be_empty
-      expect(last_response.headers['content-type']).to include('text/event-stream')
-      expect(shown_errors).to match('q' => '', 'from' => /\S/)
-    end
-
-    it 'refuses filters that are too large, by what the page keeps, or not UTF-8' do
-      load_and_submit({ q: '/' * (Sidereal::Query::MAX_BYTES / 2) })
-      expect(last_response.status).to eq(413)
-
-      load_and_submit("q=%ff")
-      expect(last_response.status).to eq(400)
-      expect(published).to be_empty
-    end
-
-    it 'reloads the page for a token it did not sign' do
-      submit('/_updates/nope', { q: 'tea' })
-
-      expect(last_response.body).to include('location.reload()')
-      expect(published).to be_empty
-    end
-
-    it "answers 404 for a page without filters, and for an app that doesn't take the page's query" do
-      page_app.page('/plain') do
-        define_singleton_method(:load) { |_params, _ctx| new }
-        def view_template = p { 'plain' }
-      end
-      get '/plain'
-      submit(updates_url, { q: 'tea' })
-      expect(last_response.status).to eq(404)
-
-      get '/shops/7/search'
-      token = updates_url
-      other = Class.new(Sidereal::App) { session(secret: 'a' * 64) }
-      in_app(other) do
-        submit(token, { q: 'tea' })
-        expect(last_response.status).to eq(404)
-        expect(last_response.body).to eq('unknown query')
-      end
-      expect(published).to be_empty
-    end
-
-    context 'with a query block' do
-      let(:calls) { [] }
-
-      def answer(&) = page_app.query(page_class.query_class, &)
-
-      it 'answers with its patches, and publishes the query as rendered' do
-        published = self.published
-        calls = self.calls
-        answer do |query|
-          calls << published.size
-          browser.patch_elements load_page(query)
-        end
-        get '/shops/7/search'
-        form = last_response.body[/'Sidereal-Query-Form': '([^']+)'/, 1]
-        load_and_submit({ q: 'tea' }, form:)
-
-        expect(last_response.status).to eq(200)
-        expect(last_response.body).to include('<input value="tea" data-preserve-attr="value"')
-        expect(last_response.body).to include('results for {id: &quot;7&quot;, account: 1, q: &quot;tea&quot;}')
-        expect(calls).to eq([0])
-        expect(published.size).to eq(1)
-        expect(published.first.last.metadata).to include(Sidereal::Query::RENDERED_KEY => true, Sidereal::Query::STREAM_KEY => @stream.id)
-      end
-
-      it 'publishes nothing when it rejects, halts or raises' do
-        answer { |_query| reject(q: ['is rude', 'is long']) }
-        load_and_submit({ q: 'tea' })
-        expect(shown_errors).to eq('q' => 'is rude, is long', 'from' => '')
-
-        answer { |_query| halt 403, 'no' }
-        load_and_submit({ q: 'tea' })
-        expect(last_response.status).to eq(403)
-
-        answer { |_query| raise 'boom' }
-        expect { load_and_submit({ q: 'tea' }) }.to raise_error('boom')
-        expect(published).to be_empty
-      end
-
-      it "doesn't run before_command, and dispatches commands that carry only the session" do
-        store = Sidereal::Store::Memory.new
-        allow(Sidereal).to receive(:store).and_return(store)
-        appended = []
-        allow(store).to receive(:append) { |message| appended << message }
-        page_app.before_command { |_cmd| raise 'not a command' }
-        answer do |_query|
-          dispatch HandleTestCmd, title: 'searched'
-          status 200
-        end
-        load_and_submit({ q: 'tea' })
-
-        query = published.first.last
-        expect(appended.first.causation_id).to eq(query.id)
-        expect(appended.first.metadata).to include(Sidereal::Page::SESSION_DIGEST_KEY)
-        expect(appended.first.metadata.keys.grep(/query/)).to be_empty
-      end
-
-      it 'wins over the default, declared before or after the page, and in a subclass' do
-        handler = proc { |_query| halt 202 }
-        page_class = self.page_class
-        before = Class.new(Sidereal::App) do
-          query(page_class.query_class, &handler)
-          page page_class
-        end
-        after = Class.new(Sidereal::App) do
-          page page_class
-          query(page_class.query_class, &handler)
-        end
-
-        [before, after, Class.new(after)].each do |candidate|
-          in_app(candidate) do
-            get '/shops/7/search'
-            submit(updates_url, { q: 'tea' })
-            expect(last_response.status).to eq(202)
-          end
-        end
-      end
-
-      it "takes only pages' Query classes" do
-        expect { page_app.query }.to raise_error(ArgumentError, /Query classes/)
-        expect { page_app.query(page_class) }.to raise_error(ArgumentError, /Query classes/)
-        expect { page_app.query(HandleTestCmd) }.to raise_error(ArgumentError, /Query classes/)
-      end
-    end
   end
 end
 
@@ -1044,9 +754,6 @@ RSpec.describe 'Sidereal::App.handle' do
       test_app
     end
 
-    # The message shown in each field, blank for a field whose error is cleared.
-    def shown_errors = JSON.parse(last_response.body[/"app_test_typed-cmd", (\{.*?\}), null\)/, 1])
-
     def post_payload(payload)
       post '/commands', command: { type: 'app_test.typed', _cid: 'app_test_typed-cmd', payload: }
     end
@@ -1072,14 +779,8 @@ RSpec.describe 'Sidereal::App.handle' do
 
       expect(handled).to be_empty
       expect(last_response.headers['content-type']).to include('text/event-stream')
-      expect(shown_errors).to match('title' => '', 'seats' => /\S/, 'starts_on' => '', 'published' => '')
-    end
-
-    it "keeps a form's id from closing the script tag it's sent in" do
-      post '/commands', command: { type: 'app_test.typed', _cid: %q(x"<b></script>), payload: {} }
-
-      expect(last_response.body.scan('</script>').size).to eq(1)
-      expect(last_response.body).to include('("x\\"\\u003cb>')
+      expect(last_response.body).to include('id="app_test_typed-cmd-seats-errors"')
+      expect(last_response.body).to include('app_test_typed-cmd-seats-wrapper')
     end
 
     describe '#reject in a handle block' do
@@ -1102,7 +803,8 @@ RSpec.describe 'Sidereal::App.handle' do
 
         expect(after_reject).to be_empty
         expect(last_response.headers['content-type']).to include('text/event-stream')
-        expect(shown_errors).to eq('title' => 'already taken', 'seats' => '', 'starts_on' => '', 'published' => '')
+        expect(last_response.body).to include('id="app_test_typed-cmd-title-errors"')
+        expect(last_response.body).to include('already taken')
       end
 
       it 'lets the handler run when it does not reject' do

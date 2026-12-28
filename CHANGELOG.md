@@ -4,14 +4,6 @@
   `false`, or a list of encodings with their options. The default is now
   `[[:br, { quality: 4 }], :gzip]`: Brotli used quality 11, which took about 70ms of CPU
   for a 57KB page's first render, against 0.3ms, for output about 20% smaller.
-- Page queries: `query_schema` takes a block, whose `filter`s a page's form can change after
-  it loads. The `query` helper renders the form, the page's live updates use the current
-  filters, and the URL follows them. `on Query` in a page, or `App.query`, customizes what
-  a query does.
-- `App#reject` also clears the errors of the form's other fields, and no longer needs a
-  field's wrapper to be on the page. It answers with one script, so a rejected command's
-  result from `Testing::Harness` has it in `elements`, instead of the error `<span>`.
-  `Result#errors` is the same.
 - The layout opens a page's live updates with `@post`, not `@get`, so the page's signals
   come in the body, however large. `Page::OPEN_STREAM` is the expression that opens the
   stream again with the signals as they are now, for a page that renders from them.

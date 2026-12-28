@@ -349,7 +349,6 @@ module Sidereal
 end
 
 require_relative 'sidereal/message'
-require_relative 'sidereal/query'
 require_relative 'sidereal/forms_codec'
 require_relative 'sidereal/system'
 require_relative 'sidereal/channels'
@@ -375,5 +374,4 @@ require_relative 'sidereal/deps'
 require_relative 'sidereal/host'
 require_relative 'sidereal/app'
 require_relative 'sidereal/components/command'
-require_relative 'sidereal/components/query'
 require_relative 'sidereal/skills'

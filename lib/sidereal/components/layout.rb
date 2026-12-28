@@ -61,11 +61,6 @@ module Sidereal
         context.url("#{Sidereal::Page::UPDATES_PATH}/#{token}", false) if token
       end
 
-      # What the page's query forms send its filters with. See {Query}.
-      def query_signals(updates_url)
-        { Query::URL_SIGNAL => "#{updates_url}/query", Query::SEQUENCE_SIGNAL => 0 }
-      end
-
       def sidereal_signals
         page.page_signals.merge(params:)
       end
@@ -80,9 +75,7 @@ module Sidereal
 
         return unless (url = updates_url)
 
-        signals = { Sidereal::Page::STREAM_URL_SIGNAL => url }
-        signals.merge!(query_signals(url)) if page.class.query_class && Array(page.channel_names).any?
-        onload = _d.init.run(Sidereal::Page::OPEN_STREAM).signals(signals)
+        onload = _d.init.run(Sidereal::Page::OPEN_STREAM).signals(Sidereal::Page::STREAM_URL_SIGNAL => url)
         # onload needs to be at the end
         # to make sure to collect all signals on the page
         div(data: onload.to_h)

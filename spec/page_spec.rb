@@ -10,16 +10,6 @@ PageTestNotification = Sidereal::Message.define('page_test.notification') do
   attribute :text, Sidereal::Types::String
 end
 
-# Named, to resolve Query from a class body.
-class PageTestSearch < Sidereal::Page
-  path '/page_test/search'
-  query_schema { filter? :q, String }
-
-  on Query do |query|
-    browser.patch_elements query.payload.q
-  end
-end
-
 class FakeSSE
   attr_reader :patches, :signals
 
@@ -31,10 +21,6 @@ class FakeSSE
   def patch_elements(component, options = {})
     @patches << { component: component, options: options }
   end
-
-  def patch_signals(signals) = patched_signals << signals
-
-  def patched_signals = @patched_signals ||= []
 
   def scripts = @scripts ||= []
 
@@ -174,133 +160,6 @@ RSpec.describe Sidereal::Page do
     end
   end
 
-  describe '.query_schema with a block' do
-    let(:page_class) do
-      Class.new(Sidereal::Page) do
-        path '/shops/:id/search'
-        query_schema do
-          attribute :account_id, Sidereal::Types::Integer
-          filter? :q, String
-          filter :sort, Sidereal::Types::String.default('name')
-          filter? :from, Sidereal::Types::Date.nullable
-        end
-      end
-    end
-
-    it 'decodes params as the other forms do' do
-      result = page_class.parse_params({ 'id' => '1', 'account_id' => '2', 'from' => '2026-01-02', 'other' => 'x' })
-
-      expect(result.value).to eq({ id: '1', account_id: 2, sort: 'name', from: Date.new(2026, 1, 2) })
-      expect(page_class.parse_params({ id: '1', account_id: 'x' }).errors.keys).to eq([:account_id])
-    end
-
-    it 'defines a query class with all the params, as the Query constant' do
-      expect(page_class.query_class).to be < Sidereal::Query
-      expect(page_class::Query).to equal(page_class.query_class)
-      expect(page_class.query_class.type).to eq('sidereal.queries./shops/:id/search')
-      expect(page_class.query_class.payload_attribute_names).to contain_exactly(:id, :account_id, :q, :sort, :from)
-      expect(page_class.query_class.filter_names).to eq(%i[q sort from])
-    end
-
-    it 'names the query class after a named page, and lets its class body react to Query' do
-      expect(PageTestSearch.query_class.type).to eq('sidereal.queries.PageTestSearch')
-      expect(PageTestSearch.query_class.name).to eq('PageTestSearch::Query')
-      expect(PageTestSearch.reactions).to have_key(PageTestSearch.query_class)
-    end
-
-    it 'defines no query class for a page without filters' do
-      fixed = Class.new(Sidereal::Page) do
-        path '/items/:id'
-        query_schema { attribute? :page, Sidereal::Types::Integer }
-      end
-
-      expect(fixed.query_class).to be_nil
-      expect(fixed.query_codec).to be_nil
-      expect(fixed.const_defined?(:Query, false)).to be(false)
-      expect(fixed.parse_params({ id: '1', page: '2' }).value).to eq({ id: '1', page: 2 })
-    end
-
-    it 'takes the path after the schema' do
-      late = Class.new(Sidereal::Page) do
-        query_schema { filter? :q, String }
-        path '/items/:id'
-      end
-
-      expect(late.query_class.payload_attribute_names).to contain_exactly(:id, :q)
-    end
-
-    it 'merges with fields declared before and after it' do
-      merged = Class.new(Sidereal::Page) do
-        path '/items'
-        query_schema(page?: Sidereal::Types::Integer)
-        query_schema { filter? :q, String }
-        query_schema(sort?: String)
-      end
-
-      expect(merged.query_class.payload_attribute_names).to contain_exactly(:page, :q, :sort)
-      expect(merged.query_class.filter_names).to eq([:q])
-    end
-
-    it 'raises for a filter that is a path segment, whichever comes first' do
-      message = /:id is a segment of .* so it can't be a filter/
-
-      expect { Class.new(Sidereal::Page) { path '/items/:id'; query_schema { filter :id, String } } }
-        .to raise_error(ArgumentError, message)
-      expect { Class.new(Sidereal::Page) { query_schema { filter :id, String }; path '/items/:id' } }
-        .to raise_error(ArgumentError, message)
-    end
-
-    it 'raises when given fields as well' do
-      expect { Class.new(Sidereal::Page) { query_schema(page?: String) { filter? :q, String } } }
-        .to raise_error(ArgumentError, /fields or a block/)
-    end
-
-    it 'gives a subclass its own query class, with the inherited filters' do
-      child = Class.new(page_class) do
-        path '/child/:id'
-        query_schema do
-          attribute :sort, String
-          filter? :size, Sidereal::Types::Integer
-        end
-      end
-
-      expect(child.query_class).not_to equal(page_class.query_class)
-      expect(child::Query.type).to eq('sidereal.queries./child/:id')
-      expect(child.query_class.filter_names).to contain_exactly(:q, :from, :size)
-      expect(page_class.query_class.filter_names).to eq(%i[q sort from])
-    end
-
-    it 'keeps a reaction to Query when the class is replaced or inherited' do
-      reaction = proc { |query| query }
-      page = Class.new(Sidereal::Page) do
-        path '/items'
-        query_schema { filter? :q, String }
-        on self::Query, &reaction
-        query_schema { filter? :size, String }
-      end
-      child = Class.new(page) { path '/child' }
-
-      expect(page.reactions.select { |klass, _| klass < Sidereal::Query }).to eq({ page.query_class => reaction })
-      expect(child.reactions.select { |klass, _| klass < Sidereal::Query }).to eq({ child.query_class => reaction })
-    end
-
-    it 'decodes a form into a query payload with the query codec, and reports errors by field' do
-      codec = page_class.query_codec
-
-      expect(codec.resolve(page_class.query_class.type, { id: '1', account_id: '2', q: 'tea' }).value.q).to eq('tea')
-      expect(codec.resolve(page_class.query_class.type, { id: '1', account_id: '2', from: 'bad' }).errors.keys).to eq([:from])
-    end
-
-    it 'gives load the same params from a query as from a request' do
-      [{ id: '1', account_id: '2' }, { id: '1', account_id: '2', q: '', sort: 'size', from: '2026-01-02' }].each do |raw|
-        payload = page_class.query_codec.resolve(page_class.query_class.type, raw).value
-        query = page_class.query_class.new(payload:)
-
-        expect(page_class.query_params(query)).to eq(page_class.parse_params(raw).value)
-      end
-    end
-  end
-
   describe '.page_key' do
     it 'returns the path when set' do
       page_class = Class.new(Sidereal::Page) { path '/items' }
@@ -337,9 +196,6 @@ RSpec.describe Sidereal::Page do
       Struct.new(:request).new(Rack::Request.new(env))
     end
 
-    # The channel of a stream without a session.
-    def own_channel = a_string_matching(/\Asidereal\.streams\.\h{32}\z/)
-
     def session_with_id(id) = double(:session, id: Rack::Session::SessionId.new(id))
 
     # Rebuild the components with live reload on, and the same signer.
@@ -356,17 +212,14 @@ RSpec.describe Sidereal::Page do
       Sidereal::Page.register(page_class)
     end
 
-    it "resolves a token to the page class, its decoded params, the channels the instance named, and the session's and stream's channels" do
+    it "resolves a token to the page class, its decoded params, the channels the instance named and the session's channel" do
       ctx = context_with(session: session_with_id('s1'))
       token = described_class.stream_token(page_class.new(account_id: 'a9'), { id: '42' }, ctx)
 
-      stream = described_class.resolve_stream(token, ctx)
-
-      expect(stream.id).to match(/\A\h{32}\z/)
-      expect(stream).to eq(
+      expect(described_class.resolve_stream(token, ctx)).to eq(
         Sidereal::Page::Stream.new(
-          page_class:, params: { id: 42 }, id: stream.id, page_channels: ['orders.>', 'accounts.a9'],
-          channels: ['orders.>', 'accounts.a9', described_class.session_channel(ctx), "#{described_class.session_channel(ctx)}.#{stream.id}"]
+          page_class:, params: { id: 42 },
+          channels: ['orders.>', 'accounts.a9', described_class.session_channel(ctx)]
         )
       )
       expect(described_class.session_channel(ctx)).to match(/\Asidereal\.sessions\.\h{32}\z/)
@@ -377,29 +230,7 @@ RSpec.describe Sidereal::Page do
       ctx = context_with
       token = described_class.stream_token(page_class.new, { id: '42' }, ctx)
 
-      expect(described_class.resolve_stream(token, ctx).channels).to match(['orders.>', 'accounts.a1', own_channel, Sidereal::Assets::CHANNEL])
-    end
-
-    it 'gives each render a stream of its own, which reconnects keep' do
-      [context_with, context_with(session: session_with_id('s1'))].each do |ctx|
-        first, second = Array.new(2) { described_class.stream_token(page_class.new, { id: '42' }, ctx) }
-
-        expect(described_class.resolve_stream(first, ctx)).to eq(described_class.resolve_stream(first, ctx))
-        only_first = described_class.resolve_stream(first, ctx).channels - described_class.resolve_stream(second, ctx).channels
-        stream = described_class.resolve_stream(first, ctx)
-        expect(only_first).to eq([described_class.stream_channel_for(stream.id, session: described_class.session_digest(ctx))])
-      end
-    end
-
-    it "streams a token without a stream id, as from before a deploy, without the stream's own channel" do
-      token = Sidereal.signer.generate(
-        { 'page' => '/orders/:id', 'params' => { 'id' => '1' }, 'channels' => ['orders.1'], 'session' => nil },
-        purpose: Sidereal::Page::STREAM_PURPOSE
-      )
-
-      stream = described_class.resolve_stream(token, context_with)
-      expect(stream.channels).to eq(['orders.1'])
-      expect(stream.id).to be_nil
+      expect(described_class.resolve_stream(token, ctx).channels).to eq(['orders.>', 'accounts.a1', Sidereal::Assets::CHANNEL])
     end
 
     it "names a session's channel from its digest, as messages carry it" do
@@ -414,7 +245,7 @@ RSpec.describe Sidereal::Page do
     it 'subscribes to no session channel without a session' do
       token = described_class.stream_token(page_class.new(account_id: 'a9'), { id: '42' }, context_with)
 
-      expect(described_class.resolve_stream(token, context_with).channels).to match(['orders.>', 'accounts.a9', own_channel])
+      expect(described_class.resolve_stream(token, context_with).channels).to eq(['orders.>', 'accounts.a9'])
       expect(described_class.session_channel(context_with)).to be_nil
     end
 
@@ -441,7 +272,7 @@ RSpec.describe Sidereal::Page do
       Sidereal::Page.register(single)
       token = described_class.stream_token(single.new, {}, context_with)
 
-      expect(described_class.resolve_stream(token, context_with).channels).to match(['orders.1', own_channel])
+      expect(described_class.resolve_stream(token, context_with).channels).to eq(['orders.1'])
     end
 
     it 'signs no stream for a page whose channels are nil or empty' do
@@ -470,7 +301,6 @@ RSpec.describe Sidereal::Page do
         stream = described_class.resolve_stream(token, ctx)
         expect(stream.channels).to eq([Sidereal::Assets::CHANNEL])
         expect(stream.live).to be(false)
-        expect(stream.id).to be_nil
       end
     end
 
@@ -536,9 +366,9 @@ RSpec.describe Sidereal::Page do
     it "streams a token from a session to a request with none, as from a browser that refuses cookies, without the session's channel" do
       token = described_class.stream_token(page_class.new(account_id: 'a9'), { id: '42' }, context_with(session: session_with_id('s1')))
 
-      expect(described_class.resolve_stream(token, context_with).channels).to match(['orders.>', 'accounts.a9', own_channel])
+      expect(described_class.resolve_stream(token, context_with).channels).to eq(['orders.>', 'accounts.a9'])
       expect(described_class.resolve_stream(token, context_with(session: { 'user' => 'ada' })).channels)
-        .to match(['orders.>', 'accounts.a9', own_channel])
+        .to eq(['orders.>', 'accounts.a9'])
     end
 
     it 'rejects a token from no session in a request with one' do
@@ -616,8 +446,7 @@ RSpec.describe Sidereal::Page do
         valid.merge('channels' => []),
         valid.merge('page' => ['/orders/:id']),
         valid.merge('params' => 'id=1'),
-        valid.merge('params' => [1]),
-        valid.merge('stream' => 1)
+        valid.merge('params' => [1])
       ].each do |data|
         token = signer.generate(data, purpose: Sidereal::Page::STREAM_PURPOSE)
         expect(described_class.resolve_stream(token, context_with, signer:)).to be_nil, "accepted #{data.inspect}"
@@ -1258,338 +1087,6 @@ RSpec.describe Sidereal::Page do
           runner.wait
         end
       }.to raise_error(RuntimeError, 'boom')
-    end
-  end
-
-  describe 'queries in a stream' do
-    let(:pubsub) { Sidereal::PubSub::Memory.new }
-    let(:sse) { FakeSSE.new }
-    # Each load is announced on +loads+ with its params. It waits for +gate+
-    # when +gated+.
-    let(:loads) { Async::Queue.new }
-    let(:gate) { Async::Queue.new }
-    let(:gated) { false }
-    let(:params) { { id: '1', account: 7, q: 'old' } }
-    let(:page_class) do
-      loads, gate, gated = self.loads, self.gate, self.gated
-      Class.new(Sidereal::Page) do
-        path '/shops/:id/search'
-        query_schema do
-          attribute :account, Sidereal::Types::Integer
-          filter? :q, String
-          filter? :from, Sidereal::Types::Date
-          filter? :tags, Sidereal::Types::Array[String]
-        end
-        on PageTestItemAdded
-        on PageTestNotification do |evt|
-          browser.patch_elements "#{evt.payload.text} #{params[:q]}"
-        end
-
-        attr_reader :params
-
-        define_method(:initialize) { |params| @params = params }
-
-        define_singleton_method(:load) do |params, _ctx|
-          loads << params
-          gate.pop if gated
-          new(params)
-        end
-
-        # A filter that changes what the page listens to.
-        def channel_names = params[:q] == 'elsewhere' ? ['other'] : ['shop', 'system']
-
-        def view_template = div { params[:q] }
-      end
-    end
-    let(:ctx) { Struct.new(:script_name) { def url(path, _absolute) = "#{script_name}#{path}" }.new('/app') }
-
-    def item = PageTestItemAdded.new(payload: { title: 'x' })
-
-    def query(stream: 'tab1', sequence: nil, form: nil, rendered: nil, **payload)
-      metadata = {
-        Sidereal::Query::STREAM_KEY => stream,
-        Sidereal::Query::SEQUENCE_KEY => sequence,
-        Sidereal::Query::FORM_KEY => form,
-        Sidereal::Query::RENDERED_KEY => rendered
-      }.compact
-      page_class.query_class.new(payload: { id: '1', account: 7, **payload }, metadata:)
-    end
-
-    # Streams the page, yielding a publisher once the first render has loaded.
-    # Whatever is published gets rendered before this returns.
-    def stream(id: 'tab1', channel_names: %w[system shop])
-      Sync do |task|
-        channel = pubsub.subscribe('shop')
-        runner = task.async { page_class.stream(channel, sse, params, ctx, id:, channel_names:) }
-        loads.pop
-        yield ->(*messages) { messages.each { |message| pubsub.publish('shop', message) } }
-        gate.close
-        channel.stop
-        runner.wait
-      end
-    end
-
-    def rendered
-      sse.patches.map { |patch| patch[:component] }.map { |component| component.is_a?(page_class) ? component.params : component }
-    end
-
-    def urls = sse.scripts.filter_map { |script| script[/location\.origin \+ path \+ location\.hash\)\)\("(.*?)"\)/, 1] }
-
-    it 'renders with the filters of the last query from then on' do
-      stream do |publish|
-        publish.(query(q: 'tea', from: Date.new(2026, 1, 2)))
-        loads.pop
-        publish.(item)
-      end
-
-      expect(rendered).to eq([params, *[{ id: '1', account: 7, q: 'tea', from: Date.new(2026, 1, 2) }] * 2])
-    end
-
-    it 'clears the filters a query leaves out' do
-      stream { |publish| publish.(query) }
-
-      expect(rendered.last).to eq({ id: '1', account: 7 })
-      expect(sse.patched_signals).to eq([{ 'page_query' => '' }])
-    end
-
-    it 'takes only the filters from a query' do
-      stream { |publish| publish.(query(id: '2', account: 8, q: 'tea')) }
-
-      expect(rendered.last).to eq({ id: '1', account: 7, q: 'tea' })
-    end
-
-    it 'gives handlers the current filters' do
-      stream { |publish| publish.(query(q: 'tea'), PageTestNotification.new(payload: { text: 'found' })) }
-
-      expect(rendered).to include('found tea')
-    end
-
-    it 'ignores a query for another stream, or for none' do
-      stream { |publish| publish.(query(stream: 'tab2', q: 'tea'), query(stream: nil, q: 'tea')) }
-      expect(rendered).to eq([params])
-    end
-
-    it 'takes no queries in a stream without an id' do
-      stream(id: nil) { |publish| publish.(query(stream: nil, q: 'tea')) }
-      expect(rendered).to eq([params])
-    end
-
-    it 'ignores a query older than the last one, and applies one without a number' do
-      stream do |publish|
-        publish.(query(q: 'two', sequence: 2), query(q: 'one', sequence: 1))
-        expect(loads.pop[:q]).to eq('two')
-        publish.(query(q: 'any'))
-        expect(loads.pop[:q]).to eq('any')
-        publish.(query(q: 'one', sequence: 1), query(q: 'three', sequence: 3))
-        expect(loads.pop[:q]).to eq('three')
-      end
-      expect(rendered.last[:q]).to eq('three')
-    end
-
-    it 'updates the signal and the URL, and clears the errors of the form' do
-      stream { |publish| publish.(query(q: 'a b&c', tags: %w[x y], form: 'search-cmd', sequence: 4)) }
-
-      encoded = 'q=a+b%26c&tags%5B%5D=x&tags%5B%5D=y'
-      expect(sse.patched_signals).to eq([{ 'page_query' => encoded }])
-      expect(urls.size).to eq(1)
-      url = URI(urls.first)
-      expect(url.path).to eq('/app/shops/1/search')
-      expect(page_class.parse_params(Rack::Utils.parse_nested_query(url.query).merge('id' => '1')).value).to eq(rendered.last)
-      expect(sse.scripts.first).to include(%q[("search-cmd", {"q":"","from":"","tags":""}, 4)])
-    end
-
-    it 'tells each page it loads its params, and the form that sent the filters until they are shown' do
-      stream do |publish|
-        publish.(query(q: 'tea', form: 'search-query'))
-        loads.pop
-        publish.(item)
-      end
-
-      changed = { id: '1', account: 7, q: 'tea' }
-      expect(sse.patches.map { |patch| patch[:component].current_query.to_h })
-        .to eq([{ params:, form: nil }, { params: changed, form: 'search-query' }, { params: changed, form: nil }])
-    end
-
-    it "keeps a form's id from closing the script tag or its string" do
-      stream { |publish| publish.(query(form: %q(x"<b></script><!--))) }
-
-      expect(sse.scripts.first).not_to include('<')
-      expect(sse.scripts.first).to include('("x\"\u003cb>')
-    end
-
-    context 'when the new filters change the page channels' do
-      it 'navigates to the new URL instead of patching the page' do
-        stream { |publish| publish.(query(q: 'elsewhere'), item) }
-
-        expect(rendered).to eq([params])
-        expect(sse.scripts).to eq([%q[((path) => location.replace(location.origin + path))("/app/shops/1/search?account=7&q=elsewhere")]])
-      end
-
-      it 'navigates once, whatever arrives before the browser leaves' do
-        stream do |publish|
-          publish.(query(q: 'elsewhere'))
-          loads.pop
-          publish.(item)
-        end
-
-        expect(rendered).to eq([params])
-        expect(sse.scripts.size).to eq(1)
-      end
-
-      it 'does so on reconnect too' do
-        sse.signals['page_query'] = 'q=elsewhere'
-        stream { |_| nil }
-
-        expect(rendered).to be_empty
-        expect(sse.scripts.size).to eq(1)
-      end
-    end
-
-    describe 'on reconnect' do
-      def first_render(page_query)
-        sse.signals['page_query'] = page_query
-        stream { |_| nil }
-        rendered.first
-      end
-
-      it "starts from the browser's filters" do
-        expect(first_render('q=tea&tags[]=x')).to eq({ id: '1', account: 7, q: 'tea', tags: ['x'] })
-      end
-
-      it 'starts without filters once they were all cleared' do
-        expect(first_render('')).to eq({ id: '1', account: 7 })
-      end
-
-      it 'ignores params that are not filters' do
-        expect(first_render('q=tea&account=8&id=2')).to eq({ id: '1', account: 7, q: 'tea' })
-      end
-
-      [
-        ['an invalid value', 'q=tea&from=nope'],
-        ['too many bytes', "q=#{'a' * Sidereal::Query::MAX_BYTES}"],
-        ['a malformed escape', 'q=%zz'],
-        ['invalid UTF-8', 'q=%ff'],
-        ['conflicting keys', 'q=a&q[]=b'],
-        ['something other than a String', { 'q' => 'tea' }]
-      ].each do |name, value|
-        it "ignores #{name}" do
-          expect(first_render(value)).to eq(params)
-        end
-      end
-    end
-
-    it 'ignores filters from the browser in a stream without an id, or for a page without filters' do
-      sse.signals['page_query'] = 'q=tea'
-      stream(id: nil) { |_| nil }
-      expect(rendered).to eq([params])
-
-      plain = Class.new(Sidereal::Page) { path '/plain' }
-      expect { Sidereal::Page::PageContext.new(sse, ctx, plain, params: {}, id: 'tab1') }.not_to raise_error
-    end
-
-    context 'with loads that take a while' do
-      let(:gated) { true }
-
-      it 'renders once more for a burst of queries, with the last one' do
-        stream do |publish|
-          publish.(*%w[t te tea].map { |q| query(q:) })
-          gate << :go
-        end
-
-        expect(rendered.map { |params| params[:q] }).to eq(%w[old tea])
-        expect(urls).to eq(['/app/shops/1/search?account=7&q=tea'])
-      end
-
-      it "loads again when a query the app rendered arrives, so older results don't replace it" do
-        stream do |publish|
-          publish.(query(q: 'tea', rendered: true))
-          task = Async::Task.current
-          task.yield until gate.waiting_count.positive?
-          gate << :go
-          expect(loads.pop[:q]).to eq('tea')
-        end
-
-        expect(rendered.map { |params| params[:q] }).to eq(['tea'])
-        expect(urls.size).to eq(1)
-      end
-    end
-
-    it 'updates the filters, signal and URL without rendering a query the app rendered' do
-      stream do |publish|
-        Async::Task.current.sleep(0.01) # let the first render finish
-        publish.(query(q: 'tea', rendered: true))
-        Async::Task.current.sleep(0.01)
-        expect(rendered.size).to eq(1)
-        expect(urls.size).to eq(1)
-        expect(sse.patched_signals).to eq([{ 'page_query' => 'q=tea' }])
-        publish.(item)
-      end
-
-      expect(rendered.map { |params| params[:q] }).to eq(%w[old tea])
-    end
-
-    context 'when the page handles its query' do
-      before do
-        page_class.on(page_class.query_class) { |query| browser.patch_elements "#{query.payload.q}=#{params[:q]}" }
-      end
-
-      it 'runs the handler instead of a reload, with the new filters' do
-        stream { |publish| publish.(query(q: 'tea')) }
-
-        expect(rendered).to eq([params, 'tea=tea'])
-        expect(urls.size).to eq(1)
-      end
-
-      it 'runs it only for the last query in a burst' do
-        stream { |publish| publish.(*%w[t te tea].map { |q| query(q:) }) }
-
-        expect(rendered.grep(String)).to eq(['tea=tea'])
-      end
-
-      it "doesn't run it for a query the app rendered, or for another stream" do
-        stream { |publish| publish.(query(q: 'tea', stream: 'tab2'), query(q: 'tea', rendered: true)) }
-
-        expect(rendered.grep(String)).to be_empty
-      end
-    end
-  end
-
-  describe '.resolve_query' do
-    let(:page_class) do
-      Class.new(Sidereal::Page) do
-        path '/shops/:id'
-        query_schema do
-          attribute :account, Sidereal::Types::Integer
-          filter? :q, String
-          filter? :size, Sidereal::Types::Integer
-        end
-      end
-    end
-
-    it 'takes the filters from the browser, and the rest from the params' do
-      result = page_class.resolve_query({ id: '1', account: 7, q: 'old' }, { 'id' => '2', 'account' => '8', 'size' => '3', 'x' => 'y' })
-
-      expect(result).to be_valid
-      expect(result.value.to_h.compact).to eq({ id: '1', account: 7, size: 3 })
-    end
-
-    it 'reports invalid filters by name' do
-      expect(page_class.resolve_query({ id: '1', account: 7 }, { 'size' => 'big' }).errors.keys).to eq([:size])
-    end
-  end
-
-  describe '.path_for' do
-    def page(path) = Class.new(Sidereal::Page) { path path; query_schema { filter? :q, String } }
-
-    it 'encodes each segment and value, so parsing it gives the same params' do
-      params = { id: '/evil.com?a#b', q: %q("</script> é) }
-      path = page('/:id/items').path_for(params)
-
-      expect(path).to match(%r{\A/%2Fevil\.com%3Fa%23b/items\?q=[^<"/]+\z})
-      expect(page('/').path_for({})).to eq('/')
-      expect(page('items').path_for({})).to eq('/items')
-      expect(page('/:id/items').parse_params('id' => Rack::Utils.unescape_path(path.split('/')[1]), **Rack::Utils.parse_nested_query(path.split('?')[1])).value)
-        .to eq(params)
     end
   end
 

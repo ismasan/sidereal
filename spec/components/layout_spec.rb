@@ -82,30 +82,7 @@ RSpec.describe Sidereal::Components::Layout do
       html = render_layout
 
       stream = Sidereal::Page.resolve_stream(stream_token(html), context)
-      expect(stream).to eq(
-        Sidereal::Page::Stream.new(
-          page_class:, params: {}, id: stream.id, page_channels: ['system'],
-          channels: ['system', "sidereal.streams.#{stream.id}"]
-        )
-      )
-    end
-
-    it 'gives the query forms of a live page with filters the URL to post to' do
-      live = Class.new(Sidereal::Page) { path '/live'; query_schema { filter? :q, String }; def view_template = div { 'live' } }
-      quiet = Class.new(live) { path '/quiet'; def channel_names = [] }
-      [live, quiet, page_class].each { |klass| Sidereal::Page.register(klass) }
-
-      html = render_layout(layout_class.new(live.new))
-      expect(foot_signals(html)).to include('_query_url' => "/_updates/#{stream_token(html)}/query", '_query_sequence' => 0)
-
-      expect(render_layout).not_to include('_query_url')
-
-      Sidereal.reset_config!
-      Sidereal.config.config!('sidereal.assets.live_reload') { true }
-      Sidereal.config.build!
-      html = render_layout(layout_class.new(quiet.new))
-      expect(html).to include('/_updates/')
-      expect(html).not_to include('_query_url')
+      expect(stream).to eq(Sidereal::Page::Stream.new(page_class:, params: {}, channels: ['system']))
     end
 
     it 'signs the channels the page instance names, and only the params its schema declares' do
