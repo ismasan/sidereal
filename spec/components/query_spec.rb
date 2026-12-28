@@ -69,6 +69,7 @@ RSpec.describe Sidereal::Components::Query do
     form = render[/<form.*?(?=<input)/m]
 
     expect(form).to include('data-on:submit="$_query_url ?', 'data-on:input__debounce.250ms="$_query_url &&')
+    expect(form).to include('data-indicator:fetching')
     expect(form).to include("'Sidereal-Query-Form': '#{cid}'")
     expect(form).not_to match(/ on=| key=/)
   end

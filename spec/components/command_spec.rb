@@ -44,6 +44,11 @@ RSpec.describe Sidereal::Components::Command do
     expect(html).to include('id="command_spec_add_item-cmd-title-errors"')
   end
 
+  # With a colon: Datastar ignores data-indicator-fetching.
+  it 'sets $fetching while it is being sent' do
+    expect(render(CommandSpecAddItem)).to match(/<form [^>]*data-indicator:fetching[ >]/)
+  end
+
   it 'sanitizes dots out of generated ids (the dotted type stays in command[type])' do
     html = render(CommandSpecAddItem)
     ids = html.scan(/id="([^"]*)"/).flatten

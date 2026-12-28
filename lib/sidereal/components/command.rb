@@ -103,7 +103,7 @@ module Sidereal
         data = @attrs.fetch(:data, {})
         if @ajax
           local_data = {
-            'indicator-fetching' => true
+            'indicator:fetching' => true
           }
           @on.each do |event|
             local_data["on:#{event}"] = %(@post('#{context.url(@href)}', {contentType: 'form'}))

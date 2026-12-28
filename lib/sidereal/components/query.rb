@@ -71,7 +71,7 @@ module Sidereal
         url = context.url(@page_class.path_for(@params).split('?').first)
         fixed = form_values.except(*@page_class.query_class.filter_names.map(&:to_s), *@page_class.path_segments.map(&:to_s))
 
-        form(**@attrs, action: url, method: 'get', data: { **@attrs.fetch(:data, {}), 'indicator-fetching' => true, **listeners }) do
+        form(**@attrs, action: url, method: 'get', data: { **@attrs.fetch(:data, {}), 'indicator:fetching' => true, **listeners }) do
           URI.decode_www_form(Rack::Utils.build_nested_query(fixed)).each do |name, value|
             input(type: 'hidden', name:, value:)
           end
