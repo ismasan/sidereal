@@ -12,6 +12,19 @@ end
 
 FormsCodecPing = Sidereal::Message.define('forms_codec_spec.ping')
 
+FormsCodecOrder = Sidereal::Message.define('forms_codec_spec.order') do
+  attribute :reference, Sidereal::Types::String
+  attribute :quantity, Sidereal::Types::Integer.default(1)
+  attribute :address do
+    attribute :street, Sidereal::Types::String
+    attribute :number, Sidereal::Types::Integer
+  end
+  attribute :lines, Sidereal::Types::Array do
+    attribute :sku, Sidereal::Types::String
+    attribute :price, Sidereal::Types::Integer
+  end
+end
+
 # Not exposed via .handle anywhere, so no codec ever compiles it.
 FormsCodecPrivate = Sidereal::Message.define('forms_codec_spec.private') do
   attribute :secret, Sidereal::Types::String
@@ -27,7 +40,7 @@ RSpec.describe Sidereal::FormsCodec do
   # An app exposes both commands to the web; the codec compiles from that.
   let(:test_app) do
     Class.new(Sidereal::App) do
-      handle FormsCodecCourse, FormsCodecPing
+      handle FormsCodecCourse, FormsCodecPing, FormsCodecOrder
     end
   end
 
@@ -117,6 +130,30 @@ RSpec.describe Sidereal::FormsCodec do
 
     it 'yields an empty hash for a blank command, so no field renders a value' do
       expect(codec.encode_payload(FormsCodecCourse.new).value).to eq({})
+    end
+
+    it 'keeps an invalid value as it was given, so the form shows it again' do
+      invalid = FormsCodecCourse.new(payload: { course_name: '', seats: 'lots', published: true })
+
+      expect(codec.encode_payload(invalid).value).to eq(
+        'course_name' => '', 'seats' => 'lots', 'published' => 'true'
+      )
+    end
+
+    it 'includes the defaults of an otherwise blank command' do
+      expect(codec.encode_payload(FormsCodecOrder.new(payload: {})).value).to eq('quantity' => '1')
+    end
+
+    it 'encodes what is set in half-filled nested structs, in arrays too' do
+      partial = FormsCodecOrder.new(
+        payload: { address: { number: 10 }, lines: [{ price: 5 }, { sku: 'abc', price: 6 }] }
+      )
+
+      expect(codec.encode_payload(partial).value).to eq(
+        'quantity' => '1',
+        'address' => { 'number' => '10' },
+        'lines' => [{ 'price' => '5' }, { 'sku' => 'abc', 'price' => '6' }]
+      )
     end
 
     # Not a hash of attributes: a nil payload encodes to the empty string the
